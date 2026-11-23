@@ -1093,8 +1093,9 @@ namespace dxvk {
           GpuFlushType                FlushType,
           HANDLE                      hEvent,
           BOOL                        Synchronize) {
-    // Exit early if there's nothing to do
-    if (!GetPendingCsChunks() && !hEvent) {
+    // Exit early if there's nothing to do. Pending initialization commands
+    // keep the resources they reference alive until they are submitted.
+    if (!GetPendingCsChunks() && !m_parent->HasPendingInitCommands() && !hEvent) {
       if (Synchronize)
         m_device->waitForSubmission(m_submissionId);
       return;

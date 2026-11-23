@@ -48,6 +48,11 @@ namespace dxvk {
 
     void NotifyContextFlush();
 
+    bool HasPendingCommands() {
+      std::lock_guard<dxvk::mutex> lock(m_mutex);
+      return m_csCommands != 0u;
+    }
+
     void InitBuffer(
             D3D11Buffer*                pBuffer,
       const D3D11_SUBRESOURCE_DATA*     pInitialData);
@@ -84,7 +89,11 @@ namespace dxvk {
     VkDeviceSize      m_memorySignaled = 0u;
 
     uint32_t          m_csCommands = 0u;
+    VkDeviceSize      m_resourceMemoryRecorded = 0u;
     DxvkCsChunkRef    m_csChunk;
+
+    void NotifyResourceMemory(
+            VkDeviceSize                Size);
 
     void InitDeviceLocalBuffer(
             D3D11Buffer*                pBuffer,
