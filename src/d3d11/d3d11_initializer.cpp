@@ -81,11 +81,16 @@ namespace dxvk {
     if (!pRtv->GetBufferView())
       return;
 
+    Rc<DxvkImageView> imageView = pRtv->GetImageView();
+    VkDeviceSize imageSize = imageView->image()->getMemoryInfo().size;
+
     EmitCs(0u, [
-      cImageView = pRtv->GetImageView()
+      cImageView = std::move(imageView)
     ] (DxvkContext* ctx) {
       ctx->initImage(cImageView->image(), VK_IMAGE_LAYOUT_UNDEFINED);
     });
+
+    NotifyResourceMemory(imageSize);
   }
 
 
@@ -145,11 +150,15 @@ namespace dxvk {
           cStagingSlice.length());
       });
     } else {
+      VkDeviceSize bufferSize = buffer->info().size;
+
       EmitCs(0u, [
         cBuffer = std::move(buffer)
       ] (DxvkContext* ctx) {
         ctx->initBuffer(cBuffer);
       });
+
+      NotifyResourceMemory(bufferSize);
     }
   }
 
@@ -242,6 +251,8 @@ namespace dxvk {
       }
     } else {
       if (pTexture->HasImage()) {
+        VkDeviceSize imageSize = image->getMemoryInfo().size;
+
         // While the Microsoft docs state that resource contents are
         // undefined if no initial data is provided, some applications
         // expect a resource to be pre-cleared.
@@ -250,6 +261,8 @@ namespace dxvk {
         ] (DxvkContext* ctx) {
           ctx->initImage(cImage, VK_IMAGE_LAYOUT_UNDEFINED);
         });
+
+        NotifyResourceMemory(imageSize);
       }
 
       if (pTexture->HasPersistentBuffers()) {
@@ -311,12 +324,16 @@ namespace dxvk {
       }
     }
 
+    VkDeviceSize imageSize = image->getMemoryInfo().size;
+
     // Initialize the image on the GPU
     EmitCs(0u, [
       cImage = std::move(image)
     ] (DxvkContext* ctx) {
       ctx->initImage(cImage, VK_IMAGE_LAYOUT_PREINITIALIZED);
     });
+
+    NotifyResourceMemory(imageSize);
   }
 
 
@@ -438,7 +455,22 @@ namespace dxvk {
 
   void D3D11Initializer::NotifyContextFlushLocked() {
     m_csCommands = 0u;
+    m_resourceMemoryRecorded = 0u;
     m_memorySignaled = m_memoryRecorded;
+  }
+
+
+  void D3D11Initializer::NotifyResourceMemory(
+          VkDeviceSize                Size) {
+    std::lock_guard<dxvk::mutex> lock(m_mutex);
+
+    // Resources stay alive until the commands that initialize them have
+    // been submitted, so do not let a large amount of resource memory sit
+    // in an unsubmitted chunk while the application does no other work.
+    m_resourceMemoryRecorded += Size;
+
+    if (m_resourceMemoryRecorded >= MaxMemoryPerSubmission)
+      ExecuteFlushLocked();
   }
 
 }

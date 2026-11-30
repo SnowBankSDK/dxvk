@@ -425,6 +425,10 @@ namespace dxvk {
       m_initializer->FlushCsChunk();
     }
 
+    bool HasPendingInitCommands() {
+      return m_initializer->HasPendingCommands();
+    }
+
     void NotifyContextFlush() {
       m_initializer->NotifyContextFlush();
     }
