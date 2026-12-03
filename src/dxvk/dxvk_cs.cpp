@@ -1,3 +1,5 @@
+#include <cstdlib>
+
 #include "dxvk_cs.h"
 
 namespace dxvk {
@@ -196,6 +198,9 @@ namespace dxvk {
   void DxvkCsThread::threadFunc() {
     env::setThreadName("dxvk-cs");
 
+    const uint64_t failedChunk = std::strtoull(env::getEnvVar("AV_TEST_HOST_FAIL_CS_CHUNK").c_str(), nullptr, 10);
+    uint64_t chunkIndex = 0u;
+
     // Local chunk queues, we use two queues and swap between
     // them in order to potentially reduce lock contention.
     std::vector<DxvkCsQueuedChunk> ordered;
@@ -251,6 +256,9 @@ namespace dxvk {
           m_context->addStatCtr(DxvkStatCounter::CsChunkCount, 1);
 
           try {
+            if (unlikely(++chunkIndex == failedChunk))
+              throw DxvkError("Test host: CS chunk failed on purpose");
+
             if (!m_failed.load())
               entry.chunk->executeAll(m_context.ptr());
           } catch (const DxvkOutOfMemoryError& e) {
