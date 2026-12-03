@@ -8,6 +8,7 @@
     dxvk_proton_set_lifecycle_gates;
     dxvk_proton_fast_linked_pipelines;
     dxvk_take_out_of_memory;
+    dxvk_cs_out_of_memory;
 
   local:
     *;

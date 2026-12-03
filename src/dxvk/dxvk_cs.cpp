@@ -197,6 +197,7 @@ namespace dxvk {
   
   void DxvkCsThread::threadFunc() {
     env::setThreadName("dxvk-cs");
+    DxvkDevice::markCsThread();
 
     const uint64_t failedChunk = std::strtoull(env::getEnvVar("AV_TEST_HOST_FAIL_CS_CHUNK").c_str(), nullptr, 10);
     uint64_t chunkIndex = 0u;

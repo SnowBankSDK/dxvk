@@ -1,4 +1,4 @@
-#include <atomic>
+#include <utility>
 #include "dxvk_device.h"
 #include "dxvk_instance.h"
 #include "dxvk_shader_cache.h"
@@ -903,14 +903,22 @@ namespace dxvk {
 
 namespace dxvk {
 
-  std::atomic<uint32_t> g_outOfMemoryEvents = { 0u };
+  thread_local uint32_t t_outOfMemoryEvents = 0u;
+  thread_local bool     t_runsCsChunks      = false;
 
   void DxvkDevice::markOutOfMemory() {
-    g_outOfMemoryEvents.fetch_add(1u, std::memory_order_relaxed);
+    if (t_runsCsChunks)
+      m_csOutOfMemoryEvents.fetch_add(1u, std::memory_order_relaxed);
+    else
+      t_outOfMemoryEvents += 1u;
+  }
+
+  void DxvkDevice::markCsThread() {
+    t_runsCsChunks = true;
   }
 
 }
 
 extern "C" __attribute__((visibility("default"))) uint32_t dxvk_take_out_of_memory() {
-  return dxvk::g_outOfMemoryEvents.exchange(0u, std::memory_order_relaxed);
+  return std::exchange(dxvk::t_outOfMemoryEvents, 0u);
 }

@@ -229,6 +229,11 @@ extern "C" {
     }
 
 
+    DLLEXPORT uint32_t dxvk_cs_out_of_memory(ID3D11Device* pDevice) {
+      return pDevice ? static_cast<D3D11Device*>(pDevice)->GetDXVKDevice()->getCsOutOfMemoryCount() : 0u;
+    }
+
+
     DLLEXPORT void dxvk_proton_set_lifecycle_gates(const dxvk::vk::LifecycleGates* gates) {
       dxvk::vk::g_lifecycleGates = gates && gates->size >= sizeof(dxvk::vk::LifecycleGates) ? gates : nullptr;
     }
