@@ -235,6 +235,12 @@ namespace dxvk {
     if (unlikely(m_dxvkDevice->getDeviceStatus() == VK_ERROR_DEVICE_LOST))
       return D3DERR_DEVICELOST;
 
+    // A failed chunk leaves the CS thread dropping every later one, and an
+    // allocation refused on it skipped work this device's client asked for.
+    // The count is never cleared, so a Reset does not bring the device back.
+    if (unlikely(m_csThread.failed() || m_dxvkDevice->getCsOutOfMemoryCount()))
+      return D3DERR_DEVICELOST;
+
     // Equivelant of D3D11/DXGI present tests. We can always present.
     if (likely(m_deviceLostState == D3D9DeviceLostState::Ok)) {
       return D3D_OK;

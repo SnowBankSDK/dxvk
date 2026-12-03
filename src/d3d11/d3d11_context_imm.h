@@ -107,6 +107,10 @@ namespace dxvk {
             DxvkCsChunkRef&&            Chunk,
             bool                        Synchronize);
 
+    bool IsCsThreadFailed() const {
+      return m_csThread.failed();
+    }
+
     template<typename Fn>
     void InjectCs(
             DxvkCsQueue                 Queue,

@@ -1876,6 +1876,9 @@ namespace dxvk {
   
   
   HRESULT STDMETHODCALLTYPE D3D11Device::GetDeviceRemovedReason() {
+    if (unlikely(m_context->IsCsThreadFailed()))
+      return DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+
     VkResult status = m_dxvkDevice->getDeviceStatus();
 
     switch (status) {

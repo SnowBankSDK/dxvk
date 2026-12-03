@@ -79,6 +79,13 @@ namespace dxvk {
   }
 
 
+  void DxvkSubmissionQueue::abandonSubmissions() {
+    std::lock_guard<dxvk::mutex> lock(m_timelineMutex);
+    m_abandoned = true;
+    m_submitTimeline.signal(~0ull);
+  }
+
+
   void DxvkSubmissionQueue::synchronize() {
     std::unique_lock<dxvk::mutex> lock(m_mutex);
 
@@ -165,8 +172,12 @@ namespace dxvk {
           m_callback(false);
       }
 
-      if (entry.timeline)
-        m_submitTimeline.signal(entry.timeline);
+      if (entry.timeline) {
+        std::lock_guard<dxvk::mutex> lock(m_timelineMutex);
+
+        if (!m_abandoned)
+          m_submitTimeline.signal(entry.timeline);
+      }
 
       if (status == VK_ERROR_DEVICE_LOST && m_checkpoints)
         m_checkpoints->printHangInfo();

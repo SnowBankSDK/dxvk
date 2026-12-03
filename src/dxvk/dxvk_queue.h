@@ -91,6 +91,17 @@ namespace dxvk {
     void markDeviceLost() {
       m_lastError = VK_ERROR_DEVICE_LOST;
     }
+
+    /**
+     * \brief Ends every wait on a submission
+     *
+     * For a CS thread that stopped running chunks: the
+     * submissions its dropped chunks would have made never
+     * come, so a wait for one returns at once from now on.
+     * Waits on submissions that did run return at once too,
+     * so the device must not be used for further work.
+     */
+    void abandonSubmissions();
     
     /**
      * \brief Submits a command list asynchronously
@@ -204,6 +215,8 @@ namespace dxvk {
     dxvk::thread                m_finishThread;
 
     sync::Fence                 m_submitTimeline;
+    dxvk::mutex                 m_timelineMutex;
+    bool                        m_abandoned = false;
 
     uint64_t                    m_submissionTimeout = 5'000'000'000ull;
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "dxvk_adapter.h"
 #include "dxvk_buffer.h"
 #include "dxvk_compute.h"
@@ -268,13 +270,46 @@ namespace dxvk {
     }
 
     /**
+     * \brief Ends every wait on a submission
+     *
+     * Called by a CS thread that stopped running chunks. From
+     * then on every wait on a submission of this device returns
+     * at once, including waits on submissions that did run, so
+     * the device must not be used for further work.
+     */
+    void abandonSubmissions() {
+      m_submissionQueue.abandonSubmissions();
+    }
+
+    /**
      * \brief Records that an allocation was refused
      *
      * The operation that needed it is skipped. The device stays
-     * usable for everything else sharing it; the embedder reads
-     * the count through dxvk_take_out_of_memory.
+     * usable for everything else sharing it. A refusal on a thread
+     * that runs CS chunks is counted for the device, is read with
+     * getCsOutOfMemoryCount, and is never returned by
+     * dxvk_take_out_of_memory. Any other refusal is counted for
+     * the calling thread, which reads and clears its count with
+     * dxvk_take_out_of_memory.
      */
     void markOutOfMemory();
+
+    /**
+     * \brief Number of refusals on this device's CS threads
+     *
+     * The count is never cleared.
+     * \returns Refusals counted since the device was created
+     */
+    uint32_t getCsOutOfMemoryCount() const {
+      return m_csOutOfMemoryEvents.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * \brief Marks the calling thread as one that runs CS chunks
+     *
+     * Called once by each CS thread when it starts.
+     */
+    static void markCsThread();
 
     /**
      * \brief Queries mapped image subresource layout
@@ -783,6 +818,8 @@ namespace dxvk {
     DxvkRecycler<DxvkCommandList, MaxNumQueuedCommandBuffers> m_recycledCommandLists;
 
     DxvkSubmissionQueue         m_submissionQueue;
+
+    std::atomic<uint32_t>       m_csOutOfMemoryEvents = { 0u };
 
     Rc<DxvkShaderCache>         m_shaderCache;
 
