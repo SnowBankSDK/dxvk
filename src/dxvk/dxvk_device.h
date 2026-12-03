@@ -268,6 +268,18 @@ namespace dxvk {
     }
 
     /**
+     * \brief Ends every wait on a submission
+     *
+     * Called by a CS thread that stopped running chunks. From
+     * then on every wait on a submission of this device returns
+     * at once, including waits on submissions that did run, so
+     * the device must not be used for further work.
+     */
+    void abandonSubmissions() {
+      m_submissionQueue.abandonSubmissions();
+    }
+
+    /**
      * \brief Records that an allocation was refused
      *
      * The operation that needed it is skipped. The device stays

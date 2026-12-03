@@ -266,10 +266,12 @@ namespace dxvk {
             Logger::err(e.message());
             m_failed.store(true);
             m_device->markOutOfMemory();
+            m_device->abandonSubmissions();
           } catch (const DxvkError& e) {
             Logger::err("CS chunk dropped:");
             Logger::err(e.message());
             m_failed.store(true);
+            m_device->abandonSubmissions();
           }
 
           if (entry.seq) {
