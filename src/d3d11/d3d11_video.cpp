@@ -1206,6 +1206,11 @@ namespace dxvk {
     const D3D11_VIDEO_PROCESSOR_STREAM*   pStreams) {
     D3D10DeviceLock lock = m_ctx->LockContext();
 
+    HRESULT hr = CreateResources();
+
+    if (FAILED(hr))
+      return hr;
+
     m_ctx->EmitCs([] (DxvkContext* ctx) {
       ctx->beginDebugLabel(vk::makeLabel(0x59eaff, "Video blit"));
     });
@@ -1436,8 +1441,6 @@ namespace dxvk {
   void D3D11VideoContext::BlitStream(
     const D3D11VideoProcessorStreamState* pStreamState,
     const D3D11_VIDEO_PROCESSOR_STREAM*   pStream) {
-    CreateResources();
-
     if (pStream->PastFrames || pStream->FutureFrames)
       Logger::err("D3D11VideoContext: Ignoring non-zero PastFrames and FutureFrames");
 
@@ -1623,12 +1626,21 @@ namespace dxvk {
   }
 
 
-  void D3D11VideoContext::CreateResources() {
-    if (std::exchange(m_resourcesCreated, true))
-      return;
+  HRESULT D3D11VideoContext::CreateResources() {
+    if (m_resourcesCreated)
+      return S_OK;
 
-    CreateUniformBuffer();
+    try {
+      CreateUniformBuffer();
+    } catch (const DxvkOutOfMemoryError& e) {
+      Logger::err(e.message());
+      return E_OUTOFMEMORY;
+    }
+
     CreateShaders();
+
+    m_resourcesCreated = true;
+    return S_OK;
   }
 
 

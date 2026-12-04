@@ -699,7 +699,7 @@ namespace dxvk {
 
     void CreateShaders();
 
-    void CreateResources();
+    HRESULT CreateResources();
 
     void UnbindResources();
 

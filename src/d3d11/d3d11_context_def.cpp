@@ -326,6 +326,12 @@ namespace dxvk {
 
     if (pTexture->GetMapMode() == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
       auto storage = pTexture->AllocStorage();
+
+      if (unlikely(!storage)) {
+        pMappedResource->pData = nullptr;
+        return E_OUTOFMEMORY;
+      }
+
       auto mapPtr = storage->mapPtr();
 
       EmitCs([
@@ -373,10 +379,15 @@ namespace dxvk {
       mapPtr = FindMapEntry(pDstBuffer->GetCookie()).pData;
 
     if (likely(!mapPtr)) {
-      // The caller validates the map mode, so we can
-      // safely ignore the MapBuffer return value here
+      // The caller validates the map mode, so MapBuffer
+      // can only fail when no memory is left
       D3D11_MAPPED_SUBRESOURCE mapInfo;
-      MapBuffer(pDstBuffer, &mapInfo);
+
+      if (unlikely(FAILED(MapBuffer(pDstBuffer, &mapInfo)))) {
+        m_device->markOutOfMemory();
+        return;
+      }
+
       AddMapEntry(pDstBuffer->GetCookie(), mapInfo);
       mapPtr = mapInfo.pData;
     }
