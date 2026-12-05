@@ -67,6 +67,9 @@ namespace dxvk {
     /// Overrides memory budget for DXVK
     VkDeviceSize maxMemoryBudget = 0u;
 
+    /// Limits the size of memory chunks, 0 for no limit
+    VkDeviceSize maxChunkSize = 0u;
+
     /// Whether to use custom sin/cos approximation
     Tristate lowerSinCos = Tristate::Auto;
 

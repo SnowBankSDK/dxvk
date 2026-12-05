@@ -1432,6 +1432,8 @@ namespace dxvk {
     uint32_t m_memTypeCount = 0u;
     uint32_t m_memHeapCount = 0u;
 
+    VkDeviceSize m_chunkSizeLimit = 0u;
+
     std::array<DxvkMemoryType, VK_MAX_MEMORY_TYPES> m_memTypes = { };
     std::array<DxvkMemoryHeap, VK_MAX_MEMORY_HEAPS> m_memHeaps = { };
 

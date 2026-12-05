@@ -795,6 +795,20 @@ namespace dxvk {
         && m_device->properties().core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     }
 
+    // Chunk sizes double as a pool grows, so round a chunk
+    // size limit from the config down to a power of two.
+    VkDeviceSize limit = m_device->config().maxChunkSize;
+
+    if (limit) {
+      m_chunkSizeLimit = DxvkMemoryPool::MaxChunkSize;
+
+      while (m_chunkSizeLimit > limit)
+        m_chunkSizeLimit /= 2u;
+
+      Logger::info(str::format("Memory chunk size limit: ",
+        std::max(m_chunkSizeLimit, DxvkMemoryPool::MinChunkSize) >> 20u, " MiB"));
+    }
+
     for (uint32_t i = 0; i < m_memTypeCount; i++) {
       auto& type = m_memTypes[i];
 
@@ -914,6 +928,10 @@ namespace dxvk {
           // allocations as well as fragmentation as much as possible.
           maxChunkSize = DxvkPageAllocator::MaxChunkSize / (env::is32BitHostPlatform() ? 4u : 1u);
           maxChunkSize = std::min(maxChunkSize, type.heap->properties.size / MinAllocationsPerHeap);
+
+          if (m_chunkSizeLimit)
+            maxChunkSize = std::min(maxChunkSize, m_chunkSizeLimit);
+
           maxChunkSize = std::max(maxChunkSize, selectedPool.maxChunkSize);
 
           // Unlike on system memory heaps, we want to try and fit in multiple
@@ -2119,6 +2137,10 @@ namespace dxvk {
     // the heap. Might be useful on systems with small BAR.
     while (MinAllocationsPerHeap * size > type.heap->properties.size)
       size /= 2u;
+
+    // Apply the chunk size limit from the config, if any
+    if (m_chunkSizeLimit)
+      size = std::min(size, m_chunkSizeLimit);
 
     // Always use at least the minimum chunk size
     return std::max(size, DxvkMemoryPool::MinChunkSize);
