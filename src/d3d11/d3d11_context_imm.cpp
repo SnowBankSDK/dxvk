@@ -400,10 +400,13 @@ namespace dxvk {
         }
       }
 
-      if (doInvalidatePreserve) {
-        auto srcPtr = pResource->GetMapPtr();
+      auto srcPtr = pResource->GetMapPtr();
+      Rc<DxvkResourceAllocation> dstSlice;
 
-        auto dstSlice = pResource->DiscardSlice(nullptr);
+      if (doInvalidatePreserve)
+        dstSlice = pResource->DiscardSlice(nullptr);
+
+      if (dstSlice) {
         auto dstPtr = dstSlice->mapPtr();
 
         EmitCs([
@@ -503,9 +506,14 @@ namespace dxvk {
       Rc<DxvkImage> mappedImage = pResource->GetImage();
 
       if (MapType == D3D11_MAP_WRITE_DISCARD) {
+        auto storage = pResource->DiscardStorage();
+
+        if (unlikely(!storage))
+          return E_OUTOFMEMORY;
+
         EmitCs([
           cImage = std::move(mappedImage),
-          cStorage = pResource->DiscardStorage()
+          cStorage = std::move(storage)
         ] (DxvkContext* ctx) {
           ctx->invalidateImage(cImage, Rc<DxvkResourceAllocation>(cStorage), VK_IMAGE_LAYOUT_PREINITIALIZED);
         });
@@ -518,7 +526,6 @@ namespace dxvk {
     } else if (mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DYNAMIC) {
       // Nothing else to really do here, NotifyMap will ensure that we
       // actually get a staging buffer that isn't currently in use.
-      ThrottleDiscard(layout.Size);
     } else {
       Rc<DxvkBuffer> mappedBuffer = pResource->GetMappedBuffer(Subresource);
 
@@ -585,11 +592,19 @@ namespace dxvk {
         doFlags = 0;
       }
 
+      Rc<DxvkResourceAllocation> srcSlice;
+      Rc<DxvkResourceAllocation> dstSlice;
+
+      if (doFlags & DoInvalidate) {
+        srcSlice = pResource->GetMappedSlice(Subresource);
+        dstSlice = pResource->DiscardSlice(Subresource);
+
+        if (unlikely(!dstSlice))
+          doFlags = DoWait;
+      }
+
       if (doFlags & DoInvalidate) {
         VkDeviceSize bufferSize = mappedBuffer->info().size;
-
-        auto srcSlice = pResource->GetMappedSlice(Subresource);
-        auto dstSlice = pResource->DiscardSlice(Subresource);
 
         auto srcPtr = srcSlice->mapPtr();
         auto dstPtr = dstSlice->mapPtr();
@@ -620,7 +635,15 @@ namespace dxvk {
     }
 
     // Mark the subresource as successfully mapped
-    pResource->NotifyMap(Subresource, MapType);
+    try {
+      pResource->NotifyMap(Subresource, MapType);
+    } catch (const DxvkOutOfMemoryError& e) {
+      Logger::err(e.message());
+      return E_OUTOFMEMORY;
+    }
+
+    if (mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DYNAMIC)
+      ThrottleDiscard(layout.Size);
 
     if (pMappedResource) {
       pMappedResource->pData      = pResource->GetMapPtr(Subresource, layout.Offset);
@@ -753,14 +776,26 @@ namespace dxvk {
 
     if (likely(CopyFlags != D3D11_COPY_NO_OVERWRITE)) {
       auto bufferSlice = pDstBuffer->DiscardSlice(&m_allocationCache);
-      mapPtr = bufferSlice->mapPtr();
 
-      EmitCs([
-        cBuffer      = pDstBuffer->GetBuffer(),
-        cBufferSlice = std::move(bufferSlice)
-      ] (DxvkContext* ctx) mutable {
-        ctx->invalidateBuffer(cBuffer, std::move(cBufferSlice));
-      });
+      if (likely(bufferSlice)) {
+        mapPtr = bufferSlice->mapPtr();
+
+        EmitCs([
+          cBuffer      = pDstBuffer->GetBuffer(),
+          cBufferSlice = std::move(bufferSlice)
+        ] (DxvkContext* ctx) mutable {
+          ctx->invalidateBuffer(cBuffer, std::move(cBufferSlice));
+        });
+      } else if (!(CopyFlags & D3D11_COPY_DISCARD)) {
+        // Only a discarding update needs a new slice, any other update
+        // can wait for the GPU and write to the slice the buffer uses
+        // now, which a deferred command list may have replaced
+        WaitForResource(*pDstBuffer->GetBuffer(), DxvkCsThread::SynchronizeAll, D3D11_MAP_WRITE, 0);
+        mapPtr = pDstBuffer->GetBuffer()->mapPtr(0);
+      } else {
+        m_device->markOutOfMemory();
+        return;
+      }
     } else {
       mapPtr = pDstBuffer->GetMapPtr();
     }
