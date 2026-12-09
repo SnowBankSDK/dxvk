@@ -307,10 +307,10 @@ namespace dxvk {
     const Fn&                   transfer) {
     stagePredicatedTransfer(size,
       [&] (const Rc<DxvkBuffer>& staging, VkDeviceSize at) {
-        this->copyBuffer(staging, at, buffer, offset, size);
+        this->copyBufferHw(staging, at, buffer, offset, size);
       }, transfer,
       [&] (const Rc<DxvkBuffer>& staging, VkDeviceSize at) {
-        this->copyBuffer(buffer, offset, staging, at, size);
+        this->copyBufferHw(buffer, offset, staging, at, size);
       });
   }
 
@@ -525,32 +525,34 @@ namespace dxvk {
           VkDeviceSize          offset,
           VkDeviceSize          length,
           uint32_t              value) {
-    DxvkResourceAccess access(*buffer, offset, length,
-      VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    predicateBufferTransfer(buffer, offset, align(length, sizeof(uint32_t)), [&] {
+      DxvkResourceAccess access(*buffer, offset, length,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
-    DxvkCmdBuffer cmdBuffer = prepareOutOfOrderTransfer(
-      DxvkCmdBuffer::InitBuffer, 1u, &access);
+      DxvkCmdBuffer cmdBuffer = prepareOutOfOrderTransfer(
+        DxvkCmdBuffer::InitBuffer, 1u, &access);
 
-    if (cmdBuffer == DxvkCmdBuffer::ExecBuffer)
-      endCurrentPass(true);
+      if (cmdBuffer == DxvkCmdBuffer::ExecBuffer)
+        endCurrentPass(true);
 
-    syncResources(cmdBuffer, 1u, &access);
+      syncResources(cmdBuffer, 1u, &access);
 
-    auto bufferSlice = buffer->getSliceInfo(offset, align(length, sizeof(uint32_t)));
+      auto bufferSlice = buffer->getSliceInfo(offset, align(length, sizeof(uint32_t)));
 
-    if (length > sizeof(value)) {
-      m_cmd->cmdFillBuffer(cmdBuffer,
-        bufferSlice.buffer,
-        bufferSlice.offset,
-        bufferSlice.size,
-        value);
-    } else {
-      m_cmd->cmdUpdateBuffer(cmdBuffer,
-        bufferSlice.buffer,
-        bufferSlice.offset,
-        bufferSlice.size,
-        &value);
-    }
+      if (length > sizeof(value)) {
+        m_cmd->cmdFillBuffer(cmdBuffer,
+          bufferSlice.buffer,
+          bufferSlice.offset,
+          bufferSlice.size,
+          value);
+      } else {
+        m_cmd->cmdUpdateBuffer(cmdBuffer,
+          bufferSlice.buffer,
+          bufferSlice.offset,
+          bufferSlice.size,
+          &value);
+      }
+    });
   }
   
   
@@ -737,6 +739,18 @@ namespace dxvk {
     const Rc<DxvkBuffer>&       srcBuffer,
           VkDeviceSize          srcOffset,
           VkDeviceSize          numBytes) {
+    predicateBufferTransfer(dstBuffer, dstOffset, numBytes, [&] {
+      copyBufferHw(dstBuffer, dstOffset, srcBuffer, srcOffset, numBytes);
+    });
+  }
+
+
+  void DxvkContext::copyBufferHw(
+    const Rc<DxvkBuffer>&       dstBuffer,
+          VkDeviceSize          dstOffset,
+    const Rc<DxvkBuffer>&       srcBuffer,
+          VkDeviceSize          srcOffset,
+          VkDeviceSize          numBytes) {
     small_vector<DxvkResourceAccess, 2u> accessBatch;
     accessBatch.emplace_back(*dstBuffer, dstOffset, numBytes, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     accessBatch.emplace_back(*srcBuffer, srcOffset, numBytes, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -775,31 +789,33 @@ namespace dxvk {
           VkDeviceSize          dstOffset,
           VkDeviceSize          srcOffset,
           VkDeviceSize          numBytes) {
-    VkDeviceSize loOvl = std::max(dstOffset, srcOffset);
-    VkDeviceSize hiOvl = std::min(dstOffset, srcOffset) + numBytes;
+    predicateBufferTransfer(dstBuffer, dstOffset, numBytes, [&] {
+      VkDeviceSize loOvl = std::max(dstOffset, srcOffset);
+      VkDeviceSize hiOvl = std::min(dstOffset, srcOffset) + numBytes;
 
-    if (hiOvl > loOvl) {
-      DxvkBufferCreateInfo bufInfo;
-      bufInfo.size    = numBytes;
-      bufInfo.usage   = VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                      | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-      bufInfo.stages  = VK_PIPELINE_STAGE_TRANSFER_BIT;
-      bufInfo.access  = VK_ACCESS_TRANSFER_WRITE_BIT
-                      | VK_ACCESS_TRANSFER_READ_BIT;
-      bufInfo.debugName = "Temp buffer";
+      if (hiOvl > loOvl) {
+        DxvkBufferCreateInfo bufInfo;
+        bufInfo.size    = numBytes;
+        bufInfo.usage   = VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                        | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        bufInfo.stages  = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        bufInfo.access  = VK_ACCESS_TRANSFER_WRITE_BIT
+                        | VK_ACCESS_TRANSFER_READ_BIT;
+        bufInfo.debugName = "Temp buffer";
 
-      auto tmpBuffer = tryCreateBuffer(bufInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        auto tmpBuffer = tryCreateBuffer(bufInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-      if (unlikely(!tmpBuffer))
-        return;
+        if (unlikely(!tmpBuffer))
+          return;
 
-      VkDeviceSize tmpOffset = 0;
-      
-      this->copyBuffer(tmpBuffer, tmpOffset, dstBuffer, srcOffset, numBytes);
-      this->copyBuffer(dstBuffer, dstOffset, tmpBuffer, tmpOffset, numBytes);
-    } else {
-      this->copyBuffer(dstBuffer, dstOffset, dstBuffer, srcOffset, numBytes);
-    }
+        VkDeviceSize tmpOffset = 0;
+
+        this->copyBufferHw(tmpBuffer, tmpOffset, dstBuffer, srcOffset, numBytes);
+        this->copyBufferHw(dstBuffer, dstOffset, tmpBuffer, tmpOffset, numBytes);
+      } else {
+        this->copyBufferHw(dstBuffer, dstOffset, dstBuffer, srcOffset, numBytes);
+      }
+    });
   }
 
 
@@ -1145,8 +1161,12 @@ namespace dxvk {
       meta.layout, descriptors.size(), descriptors.data(),
       sizeof(pushArgs), &pushArgs);
 
-    m_cmd->cmdDispatch(DxvkCmdBuffer::ExecBuffer,
-      workgroupCount.width, workgroupCount.height, workgroupCount.depth);
+    {
+      PredicateScope predicate(this, isOperationPredicated());
+
+      m_cmd->cmdDispatch(DxvkCmdBuffer::ExecBuffer,
+        workgroupCount.width, workgroupCount.height, workgroupCount.depth);
+    }
 
     if (unlikely(m_features.test(DxvkContextFeature::DebugUtils)))
       m_cmd->cmdEndDebugUtilsLabel(DxvkCmdBuffer::ExecBuffer);
@@ -1663,9 +1683,14 @@ namespace dxvk {
       useCs = ensureImageCompatibility(imageView->image(), usageInfo);
     }
 
+    // Blits are transfers, which conditional rendering does not skip, and discard
+    // the levels they write, so predicated mip generation renders. Direct3D 11
+    // only generates mips of render targets.
+    const bool predicated = isOperationPredicated();
+
     // If we can't use compute, use plain blits if the view format matches the image
     // format exactly. Beneficial on hardware that has dedicated 2D engines.
-    bool useHw = !useCs
+    bool useHw = !useCs && !predicated
       && imageView->info().format == imageView->image()->info().format
       && imageView->image()->info().sampleCount == VK_SAMPLE_COUNT_1_BIT;
 
@@ -1688,11 +1713,11 @@ namespace dxvk {
     }
 
     if (useCs)
-      generateMipmapsCs(imageView);
+      generateMipmapsCs(imageView, predicated);
     else if (useHw)
       generateMipmapsHw(imageView, filter);
     else
-      generateMipmapsFb(imageView, filter);
+      generateMipmapsFb(imageView, filter, predicated);
 
     if (unlikely(m_features.test(DxvkContextFeature::DebugUtils)))
       m_cmd->cmdEndDebugUtilsLabel(DxvkCmdBuffer::ExecBuffer);
@@ -3107,23 +3132,25 @@ namespace dxvk {
           VkDeviceSize              offset,
           VkDeviceSize              size,
     const void*                     data) {
-    DxvkResourceAccess access(*buffer, offset, size,
-      VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    predicateBufferTransfer(buffer, offset, size, [&] {
+      DxvkResourceAccess access(*buffer, offset, size,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
-    DxvkCmdBuffer cmdBuffer = prepareOutOfOrderTransfer(DxvkCmdBuffer::InitBuffer, 1u, &access);
+      DxvkCmdBuffer cmdBuffer = prepareOutOfOrderTransfer(DxvkCmdBuffer::InitBuffer, 1u, &access);
 
-    if (cmdBuffer == DxvkCmdBuffer::ExecBuffer)
-      endCurrentPass(true);
+      if (cmdBuffer == DxvkCmdBuffer::ExecBuffer)
+        endCurrentPass(true);
 
-    syncResources(cmdBuffer, 1u, &access);
+      syncResources(cmdBuffer, 1u, &access);
 
-    auto bufferSlice = buffer->getSliceInfo(offset, size);
+      auto bufferSlice = buffer->getSliceInfo(offset, size);
 
-    m_cmd->cmdUpdateBuffer(cmdBuffer,
-      bufferSlice.buffer,
-      bufferSlice.offset,
-      bufferSlice.size,
-      data);
+      m_cmd->cmdUpdateBuffer(cmdBuffer,
+        bufferSlice.buffer,
+        bufferSlice.offset,
+        bufferSlice.size,
+        data);
+    });
   }
   
   
@@ -5762,7 +5789,8 @@ namespace dxvk {
 
   void DxvkContext::generateMipmapsFb(
     const Rc<DxvkImageView>&        imageView,
-          VkFilter                  filter) {
+          VkFilter                  filter,
+          bool                      predicated) {
     this->invalidateState();
 
     // Make sure we can both render to and read from the image
@@ -5823,7 +5851,7 @@ namespace dxvk {
       VkRenderingAttachmentInfo attachmentInfo = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
       attachmentInfo.imageView = dstView->handle();
       attachmentInfo.imageLayout = dstView->getLayout();
-      attachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+      attachmentInfo.loadOp = predicated ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
       attachmentInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
       VkRenderingInfo renderingInfo = { VK_STRUCTURE_TYPE_RENDERING_INFO };
@@ -5845,7 +5873,9 @@ namespace dxvk {
       // Emit per-subresource barriers
       small_vector<DxvkResourceAccess, 2u> accessBatch;
       accessBatch.emplace_back(*srcView, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, false);
-      accessBatch.emplace_back(*dstView,  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, true);
+      accessBatch.emplace_back(*dstView,  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        predicated ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        !predicated);
       syncResources(DxvkCmdBuffer::ExecBuffer, accessBatch.size(), accessBatch.data());
 
       m_cmd->cmdBeginRendering(DxvkCmdBuffer::ExecBuffer, &renderingInfo);
@@ -5866,6 +5896,7 @@ namespace dxvk {
         m_cmd->bindResources(DxvkCmdBuffer::ExecBuffer,
           meta.layout, 0u, nullptr, sizeof(pushArgs), &pushArgs);
 
+        PredicateScope predicate(this, predicated);
         m_cmd->cmdDraw(3u, instances, 0u, 0u);
         pushArgs.layerIndex += instances;
       }
@@ -5878,7 +5909,8 @@ namespace dxvk {
 
 
   void DxvkContext::generateMipmapsCs(
-    const Rc<DxvkImageView>&        imageView) {
+    const Rc<DxvkImageView>&        imageView,
+          bool                      predicated) {
     this->invalidateState();
 
     // Number of descriptors to bind, first is for source mip
@@ -5994,8 +6026,12 @@ namespace dxvk {
       // pass, even if that mip is not included in the view at all
       VkExtent3D dispatchSize = imageView->mipLevelExtent(DxvkMetaMipGenObjects::MipCount);
 
-      m_cmd->cmdDispatch(DxvkCmdBuffer::ExecBuffer,
-        dispatchSize.width, dispatchSize.height, layerCount);
+      {
+        PredicateScope predicate(this, predicated);
+
+        m_cmd->cmdDispatch(DxvkCmdBuffer::ExecBuffer,
+          dispatchSize.width, dispatchSize.height, layerCount);
+      }
 
       // Advance some stuff for the next pass
       basePass += pushData.mipCount;

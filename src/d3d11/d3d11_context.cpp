@@ -6051,8 +6051,13 @@ namespace dxvk {
       uint64_t bufferSize = bufferResource->Desc()->ByteWidth;
 
       // Provide a fast path for mapped buffer updates since some
-      // games use UpdateSubresource to update constant buffers.
-      if (likely(bufferResource->GetMapMode() == D3D11_COMMON_BUFFER_MAP_MODE_DIRECT) && likely(!pDstBox)) {
+      // games use UpdateSubresource to update constant buffers. A
+      // write through the mapping cannot obey a predicate, which
+      // only the GPU resolves.
+      bool writeMapped = bufferResource->GetMapMode() == D3D11_COMMON_BUFFER_MAP_MODE_DIRECT
+        && !m_state.pr.predicateObject.ptr();
+
+      if (likely(writeMapped) && likely(!pDstBox)) {
         context->UpdateMappedBuffer(bufferResource, 0, bufferSize, pSrcData, 0);
         return;
       }
@@ -6070,7 +6075,7 @@ namespace dxvk {
         return;
 
       // Still try to be fast if a box is provided but we update the full buffer
-      if (likely(bufferResource->GetMapMode() == D3D11_COMMON_BUFFER_MAP_MODE_DIRECT)) {
+      if (likely(writeMapped)) {
         CopyFlags &= D3D11_COPY_DISCARD | D3D11_COPY_NO_OVERWRITE;
 
         if (likely(length == bufferSize) || unlikely(CopyFlags != 0)) {

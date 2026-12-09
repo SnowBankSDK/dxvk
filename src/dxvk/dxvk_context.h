@@ -1523,6 +1523,13 @@ namespace dxvk {
             VkClearValue          value,
             bool                  predicated = false);
     
+    void copyBufferHw(
+      const Rc<DxvkBuffer>&       dstBuffer,
+            VkDeviceSize          dstOffset,
+      const Rc<DxvkBuffer>&       srcBuffer,
+            VkDeviceSize          srcOffset,
+            VkDeviceSize          numBytes);
+
     void copyImageHw(
       const Rc<DxvkImage>&        dstImage,
             VkImageSubresourceLayers dstSubresource,
@@ -1615,10 +1622,12 @@ namespace dxvk {
 
     void generateMipmapsFb(
       const Rc<DxvkImageView>&        imageView,
-            VkFilter                  filter);
+            VkFilter                  filter,
+            bool                      predicated);
 
     void generateMipmapsCs(
-      const Rc<DxvkImageView>&        imageView);
+      const Rc<DxvkImageView>&        imageView,
+            bool                      predicated);
 
     void resolveImageHw(
       const Rc<DxvkImage>&            dstImage,
