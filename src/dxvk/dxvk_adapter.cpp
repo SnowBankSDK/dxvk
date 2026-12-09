@@ -333,17 +333,16 @@ namespace dxvk {
       ? lifecycleGates->gateOf(lifecycleGates->self, m_capabilities.getProperties().vk11.deviceUUID)
       : nullptr;
 
-    if (lifecycleGate && !lifecycleGates->enter(lifecycleGate)) {
-      Logger::err("Failed to create Vulkan device: the embedder's lifecycle gate stayed held");
-      return nullptr;
-    }
+    // A refusal is the embedder's answer, not a driver failure that
+    // safe mode could avoid, so it ends device creation here
+    if (lifecycleGate && !lifecycleGates->enter(lifecycleGate))
+      throw DxvkError("Failed to create Vulkan device: the embedder's lifecycle gate stayed held");
 
     uint32_t lifecycleSlots = 0u;
 
     if (lifecycleGate && !lifecycleGates->admitDevice(lifecycleGate, m_handle, &deviceInfo, &lifecycleSlots)) {
       lifecycleGates->leave(lifecycleGate);
-      Logger::err("Failed to create Vulkan device: the driver has no room left for its queues in this process");
-      return nullptr;
+      throw DxvkError("Failed to create Vulkan device: the driver has no room left for its queues in this process");
     }
 
     VkDevice device = VK_NULL_HANDLE;
