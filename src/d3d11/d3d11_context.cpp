@@ -3680,7 +3680,7 @@ namespace dxvk {
 
       auto ps = m_state.ps->GetCommonShader();
 
-      gs = tirShaders.GetGeometryShader(prevStage, ps);
+      gs = tirShaders.GetGeometryShader(prevStage, ps, rs->Desc().DepthClipEnable);
 
       if (gs.shader != nullptr) {
         draw.gs = gs.shader;

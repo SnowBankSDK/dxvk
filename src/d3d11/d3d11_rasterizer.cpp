@@ -78,11 +78,13 @@ namespace dxvk {
     m_lineCoverageState.setConservativeMode(VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT);
     m_lineCoverageState.setLineMode(VK_LINE_RASTERIZATION_MODE_DEFAULT_EXT);
 
+    // The geometry shader dilates each triangle, and the pixel shader
+    // clips depth at every sample: the rasterizer clipping depth as well
+    // would decide pixels at a plane computed in its own precision.
     m_tirState = m_state;
     m_tirState.setSampleCount(0u);
-    m_tirState.setConservativeMode(features.extConservativeRasterization
-      ? VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT
-      : VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT);
+    m_tirState.setConservativeMode(VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT);
+    m_tirState.setDepthClip(false);
   }
 
 

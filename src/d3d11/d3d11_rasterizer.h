@@ -46,7 +46,7 @@ namespace dxvk {
     /**
      * \brief State for emulated target-independent rasterization
      *
-     * Rasterizes at one sample, conservatively where supported.
+     * Rasterizes at one sample, neither conservatively nor clipping depth.
      * \returns Rasterizer state for emulated TIR draws
      */
     DxvkRasterizerState GetTirState() const {
