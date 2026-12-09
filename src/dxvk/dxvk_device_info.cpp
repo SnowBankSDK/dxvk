@@ -619,6 +619,9 @@ namespace dxvk {
     if (withheld.find("smoothLines") != std::string::npos)
       m_featuresSupported.extLineRasterization.smoothLines = VK_FALSE;
 
+    if (withheld.find("conservativeRasterization") != std::string::npos)
+      m_featuresSupported.extConservativeRasterization = VK_FALSE;
+
     // Apply raw access chain option
     if (!instance.options().enableNvRawAccessChains)
       m_featuresSupported.nvRawAccessChains.shaderRawAccessChains = VK_FALSE;

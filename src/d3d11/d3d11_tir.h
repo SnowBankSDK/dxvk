@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <unordered_map>
 #include <vector>
 
@@ -18,21 +19,85 @@ namespace dxvk {
    * The locations right after the pixel shader's own inputs: the three
    * vertices in fixed point and the edges' top-left flags, then each clip
    * distance at each vertex, over its w, for clipping at every sample.
+   * Dilated geometry then hands a pixel shader that reads clip or cull
+   * distances those distances as ordinary inputs, clip distances first:
+   * as built-ins the rasterizer would clip and cull the dilated geometry.
    */
   struct D3D11TirLayout {
     /// First input location the coverage data occupies
     uint32_t location = 0u;
     /// Clip distances evaluated per sample
     uint32_t clipPlanes = 0u;
+    /// Clip and cull distances passed as ordinary inputs
+    uint32_t distances = 0u;
+
+    /// First location of the distances passed as ordinary inputs
+    uint32_t distanceLocation() const {
+      return location + 2u + (3u * clipPlanes + 3u) / 4u;
+    }
 
     /// Number of locations the coverage data occupies
     uint32_t locationCount() const {
-      return 2u + (3u * clipPlanes + 3u) / 4u;
+      return distanceLocation() - location + (distances + 3u) / 4u;
     }
 
     bool eq(const D3D11TirLayout& other) const {
       return location == other.location
-          && clipPlanes == other.clipPlanes;
+          && clipPlanes == other.clipPlanes
+          && distances == other.distances;
+    }
+  };
+
+
+  /**
+   * \brief How the pixel shader interpolates its inputs
+   *
+   * One bit per component of each input location. Dilated geometry
+   * extrapolates each input to the vertices it emits as the pixel
+   * shader interpolates it: along the triangle's plane, in screen
+   * space, or not at all.
+   */
+  struct D3D11TirInterpolation {
+    static constexpr uint32_t MaxLocations = 32u;
+
+    std::array<uint32_t, MaxLocations / 8u> flat = { };
+    std::array<uint32_t, MaxLocations / 8u> noPerspective = { };
+    /// Whether clip and cull distances are read without perspective
+    bool distancesNoPerspective = false;
+
+    void set(uint32_t location, uint32_t component, bool isFlat, bool isNoPerspective) {
+      uint32_t bit = 4u * location + component;
+
+      if (location >= MaxLocations || component >= 4u)
+        return;
+
+      flat[bit / 32u] |= uint32_t(isFlat) << (bit % 32u);
+      noPerspective[bit / 32u] |= uint32_t(isNoPerspective) << (bit % 32u);
+    }
+
+    bool isFlat(uint32_t location, uint32_t component) const {
+      uint32_t bit = 4u * location + component;
+      return location < MaxLocations && component < 4u && (flat[bit / 32u] >> (bit % 32u)) & 1u;
+    }
+
+    bool isNoPerspective(uint32_t location, uint32_t component) const {
+      uint32_t bit = 4u * location + component;
+      return location < MaxLocations && component < 4u && (noPerspective[bit / 32u] >> (bit % 32u)) & 1u;
+    }
+
+    bool eq(const D3D11TirInterpolation& other) const {
+      return flat == other.flat
+          && noPerspective == other.noPerspective
+          && distancesNoPerspective == other.distancesNoPerspective;
+    }
+
+    void addHash(DxvkHashState& hash) const {
+      for (uint32_t i = 0u; i < flat.size(); i++) {
+        hash.add(flat[i]);
+        hash.add(noPerspective[i]);
+      }
+
+      hash.add(uint32_t(distancesNoPerspective));
     }
   };
 
@@ -78,7 +143,12 @@ namespace dxvk {
    *
    * So it is emulated, the same on every GPU. The draw is rasterized at
    * one sample, conservatively where the device can, so that every pixel
-   * the triangle touches gets a fragment. A geometry shader hands each
+   * the triangle touches gets a fragment. Where it cannot (lavapipe, Intel),
+   * the geometry shader dilates each triangle instead: it emits the
+   * triangle grown by a square of a pixel's size, whose outline it walks
+   * as a strip, at points it puts on the triangle's plane, with every input
+   * of the pixel shader extrapolated there as the pixel shader interpolates
+   * it. A geometry shader hands each
    * fragment its triangle in the rasterizer's own fixed point (16.8,
    * snapped round-to-nearest-even), and the pixel shader computes the
    * forced pattern's coverage from it with the top-left rule, exactly as a
@@ -115,16 +185,14 @@ namespace dxvk {
      * \brief Geometry shader for the stage feeding the rasterizer
      *
      * \param [in] pPrevStage Vertex or domain shader
-     * \param [in] Location First location free of the pixel shader's inputs
-     * \param [in] ForwardClip Whether the pixel shader reads clip or cull distances
+     * \param [in] pPixelShader Pixel shader the geometry shader feeds
      * \returns Geometry shader and layout. The shader is null if
      *    the previous stage writes the layer or viewport index, or if
      *    the data does not fit into the remaining locations.
      */
     D3D11TirGeometryShader GetGeometryShader(
       const Rc<DxvkShader>&         pPrevStage,
-            uint32_t                Location,
-            bool                    ForwardClip);
+      const D3D11CommonShader*      pPixelShader);
 
     /**
      * \brief Coverage-computing variant of a pixel shader
@@ -142,14 +210,16 @@ namespace dxvk {
   private:
 
     struct GsKey {
-      DxvkShader* prevStage;
-      uint32_t    location;
-      bool        forwardClip;
+      DxvkShader*             prevStage;
+      uint32_t                location;
+      bool                    forwardClip;
+      D3D11TirInterpolation   interpolation;
 
       bool eq(const GsKey& other) const {
         return prevStage == other.prevStage
             && location == other.location
-            && forwardClip == other.forwardClip;
+            && forwardClip == other.forwardClip
+            && interpolation.eq(other.interpolation);
       }
 
       size_t hash() const {
@@ -157,6 +227,7 @@ namespace dxvk {
         hash.add(reinterpret_cast<uintptr_t>(prevStage));
         hash.add(location);
         hash.add(uint32_t(forwardClip));
+        interpolation.addHash(hash);
         return hash;
       }
     };
@@ -183,6 +254,7 @@ namespace dxvk {
         hash.add(sampleCount);
         hash.add(layout.location);
         hash.add(layout.clipPlanes);
+        hash.add(layout.distances);
         return hash;
       }
     };
@@ -192,8 +264,14 @@ namespace dxvk {
       Rc<DxvkShader>  shader;
     };
 
+    struct InterpolationEntry {
+      Rc<DxvkShader>          shader;
+      D3D11TirInterpolation   interpolation;
+    };
+
     D3D11Device*      m_device;
     bool              m_supported = false;
+    float             m_dilation = 0.0f;
     uint32_t          m_maxLocations = 0u;
     uint32_t          m_maxGsComponents = 0u;
     uint32_t          m_maxGsTotalComponents = 0u;
@@ -202,11 +280,16 @@ namespace dxvk {
 
     std::unordered_map<GsKey, GsEntry, DxvkHash, DxvkEq> m_geometryShaders;
     std::unordered_map<PsKey, PsEntry, DxvkHash, DxvkEq> m_pixelShaders;
+    std::unordered_map<DxvkShader*, InterpolationEntry> m_interpolations;
 
     D3D11TirGeometryShader CreateGeometryShader(
       const Rc<DxvkShader>&         pPrevStage,
             uint32_t                Location,
-            bool                    ForwardClip);
+            bool                    ForwardClip,
+      const D3D11TirInterpolation&  Interpolation);
+
+    D3D11TirInterpolation GetInterpolation(
+      const Rc<DxvkShader>&         pPixelShader);
 
   };
 
