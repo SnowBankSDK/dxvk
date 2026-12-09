@@ -35,11 +35,22 @@ namespace dxvk {
       return m_pipeline;
     }
 
+    /**
+     * \brief Copies dwords from one address to another
+     *
+     * Dispatched under conditional rendering, it keeps
+     * or drops the result of a transfer by the predicate.
+     */
+    DxvkMetaPredicatePipeline getCopyPipeline() const {
+      return m_copyPipeline;
+    }
+
   private:
 
     DxvkDevice* m_device = nullptr;
 
     DxvkMetaPredicatePipeline m_pipeline;
+    DxvkMetaPredicatePipeline m_copyPipeline;
 
   };
 

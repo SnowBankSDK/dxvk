@@ -208,6 +208,139 @@ namespace dxvk {
   }
 
 
+  template<typename Save, typename Transfer, typename Restore>
+  void DxvkContext::stagePredicatedTransfer(
+          VkDeviceSize          size,
+    const Save&                 save,
+    const Transfer&             transfer,
+    const Restore&              restore) {
+    if (!m_predicateEnabled || !size) {
+      transfer();
+      return;
+    }
+
+    // Conditional rendering skips draws and dispatches only, so the transfer
+    // runs unconditionally between two copies of the region it writes, and a
+    // predicated dispatch replaces the earlier contents with its result. What
+    // is written back is the result if the predicate passes, the earlier
+    // contents if not. Halves stay a multiple of every texel block size.
+    constexpr VkDeviceSize HalfAlignment = 48u;
+    VkDeviceSize half = ((size + HalfAlignment - 1u) / HalfAlignment) * HalfAlignment;
+
+    DxvkBufferCreateInfo info = { };
+    info.size = 2u * half;
+    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+               | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+               | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT
+                | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    info.access = VK_ACCESS_TRANSFER_READ_BIT
+                | VK_ACCESS_TRANSFER_WRITE_BIT
+                | VK_ACCESS_SHADER_READ_BIT
+                | VK_ACCESS_SHADER_WRITE_BIT;
+    info.debugName = "Predicated transfer";
+
+    Rc<DxvkBuffer> staging = tryCreateBuffer(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+    // Without memory for the copies the transfer runs as a predicate that
+    // could not be resolved does: unconditionally.
+    if (unlikely(!staging)) {
+      transfer();
+      return;
+    }
+
+    save(staging, 0u);
+    transfer();
+    save(staging, half);
+    copyBufferPredicated(staging, 0u, half, half);
+    restore(staging, 0u);
+  }
+
+
+  template<typename Fn>
+  void DxvkContext::predicateImageTransfer(
+    const Rc<DxvkImage>&        image,
+    const VkImageSubresourceLayers& subresource,
+          VkOffset3D            offset,
+          VkExtent3D            extent,
+    const Fn&                   transfer) {
+    // Vulkan copies no multisampled image to a buffer. Direct3D 11 makes every
+    // multisampled color texture sampleable, so its predicated copies draw.
+    if (image->info().sampleCount != VK_SAMPLE_COUNT_1_BIT) {
+      transfer();
+      return;
+    }
+
+    VkDeviceSize size = subresource.layerCount * util::computeImageDataSize(
+      image->info().format, extent, subresource.aspectMask);
+
+    stagePredicatedTransfer(size,
+      [&] (const Rc<DxvkBuffer>& staging, VkDeviceSize at) {
+        this->copyImageToBufferHw(staging, at, 0u, 0u, image, subresource, offset, extent);
+      }, transfer,
+      [&] (const Rc<DxvkBuffer>& staging, VkDeviceSize at) {
+        this->copyBufferToImageHw(image, subresource, offset, extent, staging, at, 0u, 0u);
+      });
+  }
+
+
+  template<typename Fn>
+  void DxvkContext::predicateBufferTransfer(
+    const Rc<DxvkBuffer>&       buffer,
+          VkDeviceSize          offset,
+          VkDeviceSize          size,
+    const Fn&                   transfer) {
+    stagePredicatedTransfer(size,
+      [&] (const Rc<DxvkBuffer>& staging, VkDeviceSize at) {
+        this->copyBuffer(staging, at, buffer, offset, size);
+      }, transfer,
+      [&] (const Rc<DxvkBuffer>& staging, VkDeviceSize at) {
+        this->copyBuffer(buffer, offset, staging, at, size);
+      });
+  }
+
+
+  void DxvkContext::copyBufferPredicated(
+    const Rc<DxvkBuffer>&       buffer,
+          VkDeviceSize          dstOffset,
+          VkDeviceSize          srcOffset,
+          VkDeviceSize          size) {
+    this->endCurrentPass(true);
+    this->invalidateState();
+
+    small_vector<DxvkResourceAccess, 2u> accessBatch;
+    accessBatch.emplace_back(*buffer, srcOffset, size,
+      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    accessBatch.emplace_back(*buffer, dstOffset, size,
+      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+    syncResources(DxvkCmdBuffer::ExecBuffer, accessBatch.size(), accessBatch.data());
+
+    auto pipeline = m_common->metaPredicate().getCopyPipeline();
+
+    m_cmd->cmdBindPipeline(DxvkCmdBuffer::ExecBuffer,
+      VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.pipeline);
+
+    DxvkMetaPredicatePushConstants pushData = { };
+    pushData.srcVa = buffer->getSliceInfo(srcOffset, size).gpuAddress;
+    pushData.dstVa = buffer->getSliceInfo(dstOffset, size).gpuAddress;
+    pushData.count = uint32_t(size / sizeof(uint32_t));
+
+    m_cmd->bindResources(DxvkCmdBuffer::ExecBuffer,
+      pipeline.layout, 0u, nullptr, sizeof(pushData), &pushData);
+
+    // The shader strides over what one dispatch of the group
+    // count every device supports does not cover
+    constexpr uint32_t GroupSize = 64u;
+    constexpr uint32_t MaxGroupCount = 65535u;
+
+    uint32_t groupCount = std::min(MaxGroupCount,
+      uint32_t((pushData.count + GroupSize - 1u) / GroupSize));
+
+    PredicateScope predicate(this);
+    m_cmd->cmdDispatch(DxvkCmdBuffer::ExecBuffer, groupCount, 1u, 1u);
+  }
+
+
   void DxvkContext::setPredicate(
     const Rc<DxvkQuery>&      query,
           bool                value,
@@ -665,18 +798,25 @@ namespace dxvk {
           VkDeviceSize          rowAlignment,
           VkDeviceSize          sliceAlignment,
           VkFormat              srcFormat) {
-    bool useFb = m_predicateEnabled
-              || !formatsAreBufferCopyCompatible(dstImage->info().format, srcFormat)
-              || dstImage->info().sampleCount != VK_SAMPLE_COUNT_1_BIT;
+    bool useHw = formatsAreBufferCopyCompatible(dstImage->info().format, srcFormat)
+              && dstImage->info().sampleCount == VK_SAMPLE_COUNT_1_BIT;
 
-
-    if (useFb) {
-      copyBufferToImageFb(dstImage, dstSubresource, dstOffset, dstExtent,
-        srcBuffer, srcOffset, rowAlignment, sliceAlignment,
-        srcFormat ? srcFormat : dstImage->info().format, m_predicateEnabled);
-    } else {
+    if (useHw && !m_predicateEnabled) {
       copyBufferToImageHw(dstImage, dstSubresource, dstOffset, dstExtent,
         srcBuffer, srcOffset, rowAlignment, sliceAlignment);
+      return;
+    }
+
+    // Predicated copies go through draws, which conditional rendering
+    // skips. An image that cannot be drawn to takes the transfer.
+    if (!copyBufferToImageFb(dstImage, dstSubresource, dstOffset, dstExtent,
+          srcBuffer, srcOffset, rowAlignment, sliceAlignment,
+          srcFormat ? srcFormat : dstImage->info().format, m_predicateEnabled)
+     && useHw) {
+      predicateImageTransfer(dstImage, dstSubresource, dstOffset, dstExtent, [&] {
+        copyBufferToImageHw(dstImage, dstSubresource, dstOffset, dstExtent,
+          srcBuffer, srcOffset, rowAlignment, sliceAlignment);
+      });
     }
   }
   
@@ -689,8 +829,29 @@ namespace dxvk {
           VkImageSubresourceLayers srcSubresource,
           VkOffset3D            srcOffset,
           VkExtent3D            extent) {
-    if (m_predicateEnabled && this->copyImageFb(dstImage, dstSubresource, dstOffset,
-        srcImage, srcSubresource, srcOffset, extent, true)) {
+    if (m_predicateEnabled) {
+      // Predicated copies go through draws, which conditional rendering skips.
+      // Images that can be neither drawn to nor sampled take the transfer.
+      if (!this->copyImageFb(dstImage, dstSubresource, dstOffset,
+            srcImage, srcSubresource, srcOffset, extent, true)
+       && formatsAreImageCopyCompatible(dstImage->info().format, srcImage->info().format)) {
+        // The extent counts texels of the source, the region the
+        // transfer writes counts those of the destination
+        VkExtent3D srcBlockSize = srcImage->formatInfo()->blockSize;
+        VkExtent3D dstBlockSize = dstImage->formatInfo()->blockSize;
+        VkExtent3D blockCount = util::computeBlockCount(extent, srcBlockSize);
+
+        VkExtent3D dstExtent = {
+          blockCount.width  * dstBlockSize.width,
+          blockCount.height * dstBlockSize.height,
+          blockCount.depth  * dstBlockSize.depth };
+
+        this->predicateImageTransfer(dstImage, dstSubresource, dstOffset, dstExtent, [&] {
+          this->copyImageHw(dstImage, dstSubresource, dstOffset,
+            srcImage, srcSubresource, srcOffset, extent);
+        });
+      }
+
       if (dstImage->info().sampleCount > VK_SAMPLE_COUNT_1_BIT)
         m_implicitResolves.invalidate(*dstImage, vk::makeSubresourceRange(dstSubresource));
 
@@ -806,16 +967,32 @@ namespace dxvk {
           VkExtent3D            srcExtent) {
     bool useFb = !formatsAreBufferCopyCompatible(srcImage->info().format, dstFormat);
 
-    const bool predicated = m_predicateEnabled && canPredicateImageToBufferCopy(srcImage->info().format);
+    auto copy = [&] (bool predicated) {
+      if (useFb || predicated) {
+        return copyImageToBufferCs(dstBuffer, dstOffset, rowAlignment, sliceAlignment,
+          dstFormat ? dstFormat : srcImage->info().format,
+          srcImage, srcSubresource, srcOffset, srcExtent, predicated);
+      }
 
-    if (useFb || predicated) {
-      copyImageToBufferCs(dstBuffer, dstOffset, rowAlignment, sliceAlignment,
-        dstFormat ? dstFormat : srcImage->info().format,
-        srcImage, srcSubresource, srcOffset, srcExtent, predicated);
-    } else {
       copyImageToBufferHw(dstBuffer, dstOffset, rowAlignment, sliceAlignment,
         srcImage, srcSubresource, srcOffset, srcExtent);
+      return true;
+    };
+
+    if (!m_predicateEnabled) {
+      copy(false);
+      return;
     }
+
+    // The copy shader predicates what it can read and write. Formats it cannot
+    // predicate, and images it cannot read, take the transfer.
+    if (canPredicateImageToBufferCopy(srcImage->info().format) && (copy(true) || useFb))
+      return;
+
+    VkDeviceSize size = computeImageBufferFootprint(srcImage, srcSubresource,
+      srcOffset, srcExtent, rowAlignment, sliceAlignment);
+
+    predicateBufferTransfer(dstBuffer, dstOffset, size, [&] { copy(false); });
   }
 
 
@@ -2139,7 +2316,8 @@ namespace dxvk {
     if (unlikely(useHw)) {
       // Only used as a fallback if we can't use the images any other way,
       // format and resolve mode might not match what the app requests.
-      this->resolveImageHw(dstImage, srcImage, region);
+      this->predicateImageTransfer(dstImage, region.dstSubresource, region.dstOffset, region.extent,
+        [&] { this->resolveImageHw(dstImage, srcImage, region); });
     } else if (unlikely(useFb)) {
       // Only used for weird resolve modes or partial resolves
       this->resolveImageFb(dstImage, srcImage,
@@ -3726,21 +3904,18 @@ namespace dxvk {
   }
 
 
-  template<bool ToImage>
-  void DxvkContext::copyImageBufferData(
-          DxvkCmdBuffer         cmd,
+  template<typename Fn>
+  void DxvkContext::forEachImageBufferRegion(
     const Rc<DxvkImage>&        image,
     const VkImageSubresourceLayers& imageSubresource,
           VkOffset3D            imageOffset,
           VkExtent3D            imageExtent,
-          VkImageLayout         imageLayout,
-    const DxvkResourceBufferInfo& bufferSlice,
+          VkDeviceSize          bufferOffset,
           VkDeviceSize          bufferRowAlignment,
-          VkDeviceSize          bufferSliceAlignment) {
+          VkDeviceSize          bufferSliceAlignment,
+    const Fn&                   fn) {
     auto formatInfo = image->formatInfo();
     auto layers = imageSubresource.layerCount;
-
-    VkDeviceSize bufferOffset = bufferSlice.offset;
 
     // Do one copy region per layer in case the buffer memory layout is weird
     if (bufferSliceAlignment || formatInfo->flags.test(DxvkFormatFlag::MultiPlane))
@@ -3795,7 +3970,43 @@ namespace dxvk {
         copyRegion.bufferRowLength   = formatInfo->blockSize.width * rowPitch / elementSize;
         copyRegion.bufferImageHeight = formatInfo->blockSize.height * slicePitch / rowPitch;
 
-        // Perform the actual copy
+        // A region's bytes end after the last block of its last row,
+        // which need not take the whole pitch of its last slice
+        VkDeviceSize footprint = blockCount.width && blockCount.height && blockCount.depth
+          ? (layers * blockCount.depth - 1u) * slicePitch + (blockCount.height - 1u) * rowPitch + blockCount.width * elementSize
+          : 0u;
+
+        fn(copyRegion, aspectOffset + footprint);
+
+        aspectOffset += blockCount.depth * slicePitch;
+      }
+
+      // Advance to next layer. This is non-trivial for multi-plane formats
+      // since plane data for each layer is expected to be packed.
+      VkDeviceSize layerPitch = aspectOffset - bufferOffset;
+
+      if (bufferSliceAlignment)
+        layerPitch = bufferSliceAlignment >= layerPitch ? bufferSliceAlignment : align(layerPitch, bufferSliceAlignment);
+
+      bufferOffset += layerPitch;
+    }
+  }
+
+
+  template<bool ToImage>
+  void DxvkContext::copyImageBufferData(
+          DxvkCmdBuffer         cmd,
+    const Rc<DxvkImage>&        image,
+    const VkImageSubresourceLayers& imageSubresource,
+          VkOffset3D            imageOffset,
+          VkExtent3D            imageExtent,
+          VkImageLayout         imageLayout,
+    const DxvkResourceBufferInfo& bufferSlice,
+          VkDeviceSize          bufferRowAlignment,
+          VkDeviceSize          bufferSliceAlignment) {
+    forEachImageBufferRegion(image, imageSubresource, imageOffset, imageExtent,
+      bufferSlice.offset, bufferRowAlignment, bufferSliceAlignment,
+      [&] (const VkBufferImageCopy2& copyRegion, VkDeviceSize) {
         if constexpr (ToImage) {
           VkCopyBufferToImageInfo2 copyInfo = { VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2 };
           copyInfo.srcBuffer = bufferSlice.buffer;
@@ -3815,19 +4026,26 @@ namespace dxvk {
 
           m_cmd->cmdCopyImageToBuffer(cmd, &copyInfo);
         }
+      });
+  }
 
-        aspectOffset += blockCount.depth * slicePitch;
-      }
 
-      // Advance to next layer. This is non-trivial for multi-plane formats
-      // since plane data for each layer is expected to be packed.
-      VkDeviceSize layerPitch = aspectOffset - bufferOffset;
+  VkDeviceSize DxvkContext::computeImageBufferFootprint(
+    const Rc<DxvkImage>&        image,
+    const VkImageSubresourceLayers& imageSubresource,
+          VkOffset3D            imageOffset,
+          VkExtent3D            imageExtent,
+          VkDeviceSize          bufferRowAlignment,
+          VkDeviceSize          bufferSliceAlignment) {
+    VkDeviceSize footprint = 0u;
 
-      if (bufferSliceAlignment)
-        layerPitch = bufferSliceAlignment >= layerPitch ? bufferSliceAlignment : align(layerPitch, bufferSliceAlignment);
+    forEachImageBufferRegion(image, imageSubresource, imageOffset, imageExtent,
+      0u, bufferRowAlignment, bufferSliceAlignment,
+      [&footprint] (const VkBufferImageCopy2&, VkDeviceSize end) {
+        footprint = std::max(footprint, end);
+      });
 
-      bufferOffset += layerPitch;
-    }
+    return footprint;
   }
 
 
@@ -3882,7 +4100,7 @@ namespace dxvk {
   }
 
 
-  void DxvkContext::copyBufferToImageFb(
+  bool DxvkContext::copyBufferToImageFb(
     const Rc<DxvkImage>&        image,
     const VkImageSubresourceLayers& imageSubresource,
           VkOffset3D            imageOffset,
@@ -3925,7 +4143,7 @@ namespace dxvk {
     if (!ensureImageCompatibility(image, imageUsage)) {
       Logger::err(str::format("DxvkContext: copyBufferToImageFb: Unsupported image:"
         "\n  format: ", image->info().format));
-      return;
+      return false;
     }
 
     if (unlikely(m_features.test(DxvkContextFeature::DebugUtils))) {
@@ -3943,7 +4161,7 @@ namespace dxvk {
 
     if (formatInfo->flags.test(DxvkFormatFlag::MultiPlane)) {
       Logger::err(str::format("DxvkContext: Planar formats not supported for shader-based buffer to image copies"));
-      return;
+      return false;
     }
 
     VkDeviceSize rowPitch = imageExtent.width * formatInfo->elementSize;
@@ -3958,7 +4176,7 @@ namespace dxvk {
 
     if ((rowPitch % formatInfo->elementSize) || (slicePitch % formatInfo->elementSize)) {
       Logger::err(str::format("DxvkContext: Pitches ", rowPitch, ",", slicePitch, " not a multiple of element size ", formatInfo->elementSize, " for format ", bufferFormat));
-      return;
+      return false;
     }
 
     // Create texel buffer view to read from
@@ -4162,6 +4380,8 @@ namespace dxvk {
 
     if (unlikely(m_features.test(DxvkContextFeature::DebugUtils)))
       m_cmd->cmdEndDebugUtilsLabel(DxvkCmdBuffer::ExecBuffer);
+
+    return true;
   }
 
 
@@ -4209,7 +4429,7 @@ namespace dxvk {
   }
 
 
-  void DxvkContext::copyImageToBufferCs(
+  bool DxvkContext::copyImageToBufferCs(
     const Rc<DxvkBuffer>&       buffer,
           VkDeviceSize          bufferOffset,
           VkDeviceSize          bufferRowAlignment,
@@ -4229,7 +4449,7 @@ namespace dxvk {
 
     if (!ensureImageCompatibility(image, imageUsage)) {
       Logger::err("DxvkContext: copyImageToBufferCs: Failed to make image shader-readable.");
-      return;
+      return false;
     }
 
     if (unlikely(m_features.test(DxvkContextFeature::DebugUtils))) {
@@ -4246,7 +4466,7 @@ namespace dxvk {
 
     if (formatInfo->flags.test(DxvkFormatFlag::MultiPlane)) {
       Logger::err(str::format("DxvkContext: Planar formats not supported for shader-based image to buffer copies"));
-      return;
+      return false;
     }
 
     VkDeviceSize rowPitch = imageExtent.width * formatInfo->elementSize;
@@ -4261,7 +4481,7 @@ namespace dxvk {
 
     if ((rowPitch % formatInfo->elementSize) || (slicePitch % formatInfo->elementSize)) {
       Logger::err(str::format("DxvkContext: Pitches ", rowPitch, ",", slicePitch, " not a multiple of element size ", formatInfo->elementSize, " for format ", bufferFormat));
-      return;
+      return false;
     }
 
     // Create texel buffer view to write to
@@ -4356,7 +4576,9 @@ namespace dxvk {
 
     if (unlikely(m_features.test(DxvkContextFeature::DebugUtils)))
       m_cmd->cmdEndDebugUtilsLabel(DxvkCmdBuffer::ExecBuffer);
-}
+
+    return true;
+  }
 
 
   void DxvkContext::clearImageViewFb(

@@ -1427,6 +1427,25 @@ namespace dxvk {
             VkDeviceSize          bufferRowAlignment,
             VkDeviceSize          bufferSliceAlignment);
 
+    template<typename Fn>
+    void forEachImageBufferRegion(
+      const Rc<DxvkImage>&        image,
+      const VkImageSubresourceLayers& imageSubresource,
+            VkOffset3D            imageOffset,
+            VkExtent3D            imageExtent,
+            VkDeviceSize          bufferOffset,
+            VkDeviceSize          bufferRowAlignment,
+            VkDeviceSize          bufferSliceAlignment,
+      const Fn&                   fn);
+
+    VkDeviceSize computeImageBufferFootprint(
+      const Rc<DxvkImage>&        image,
+      const VkImageSubresourceLayers& imageSubresource,
+            VkOffset3D            imageOffset,
+            VkExtent3D            imageExtent,
+            VkDeviceSize          bufferRowAlignment,
+            VkDeviceSize          bufferSliceAlignment);
+
     void copyBufferToImageHw(
       const Rc<DxvkImage>&        image,
       const VkImageSubresourceLayers& imageSubresource,
@@ -1437,7 +1456,7 @@ namespace dxvk {
             VkDeviceSize          bufferRowAlignment,
             VkDeviceSize          bufferSliceAlignment);
 
-    void copyBufferToImageFb(
+    bool copyBufferToImageFb(
       const Rc<DxvkImage>&        image,
       const VkImageSubresourceLayers& imageSubresource,
             VkOffset3D            imageOffset,
@@ -1459,7 +1478,7 @@ namespace dxvk {
             VkOffset3D            imageOffset,
             VkExtent3D            imageExtent);
 
-    void copyImageToBufferCs(
+    bool copyImageToBufferCs(
       const Rc<DxvkBuffer>&       buffer,
             VkDeviceSize          bufferOffset,
             VkDeviceSize          bufferRowAlignment,
@@ -1732,6 +1751,34 @@ namespace dxvk {
     void beginPredicate();
 
     void endPredicate();
+
+    template<typename Save, typename Transfer, typename Restore>
+    void stagePredicatedTransfer(
+            VkDeviceSize          size,
+      const Save&                 save,
+      const Transfer&             transfer,
+      const Restore&              restore);
+
+    template<typename Fn>
+    void predicateImageTransfer(
+      const Rc<DxvkImage>&        image,
+      const VkImageSubresourceLayers& subresource,
+            VkOffset3D            offset,
+            VkExtent3D            extent,
+      const Fn&                   transfer);
+
+    template<typename Fn>
+    void predicateBufferTransfer(
+      const Rc<DxvkBuffer>&       buffer,
+            VkDeviceSize          offset,
+            VkDeviceSize          size,
+      const Fn&                   transfer);
+
+    void copyBufferPredicated(
+      const Rc<DxvkBuffer>&       buffer,
+            VkDeviceSize          dstOffset,
+            VkDeviceSize          srcOffset,
+            VkDeviceSize          size);
 
     struct PredicateScope {
       PredicateScope(DxvkContext* ctx, bool enable = true)
