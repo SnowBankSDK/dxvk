@@ -243,6 +243,8 @@ namespace dxvk {
       DxvkSubmitEntry entry = std::move(m_finishQueue.front());
       lock.unlock();
       
+      bool unfinished = false;
+
       if (entry.submit.cmdList != nullptr) {
         VkResult status = m_lastError.load();
 
@@ -273,6 +275,11 @@ namespace dxvk {
 
           if (status != VK_ERROR_DEVICE_LOST)
             m_device->waitForIdle();
+
+          // A device declared lost because it did not answer in
+          // time may still be running this command list, so what
+          // it uses stays alive until the device has finished it.
+          unfinished = !isFinished(entry);
         }
       } else if (entry.present.presenter != nullptr) {
         // Signal the frame and then immediately destroy the reference.
@@ -285,8 +292,12 @@ namespace dxvk {
       // Release resources and signal events, then immediately wake
       // up any thread that's currently waiting on a resource in
       // order to reduce delays as much as possible.
-      if (entry.submit.cmdList != nullptr)
-        entry.submit.cmdList->notifyObjects();
+      if (entry.submit.cmdList != nullptr) {
+        if (unfinished)
+          entry.submit.cmdList->notifySignals();
+        else
+          entry.submit.cmdList->notifyObjects();
+      }
 
       lock.lock();
       m_finishQueue.pop();
@@ -295,9 +306,45 @@ namespace dxvk {
 
       // Free the command list and associated objects now
       if (entry.submit.cmdList != nullptr) {
-        entry.submit.cmdList->reset();
-        m_device->recycleCommandList(entry.submit.cmdList);
+        if (unfinished) {
+          m_unfinished.push(std::move(entry));
+        } else {
+          entry.submit.cmdList->reset();
+          m_device->recycleCommandList(entry.submit.cmdList);
+        }
       }
+
+      retireFinished();
+    }
+  }
+
+
+  bool DxvkSubmissionQueue::isFinished(const DxvkSubmitEntry& entry) const {
+    auto vk = m_device->vkd();
+
+    uint64_t graphics = 0u;
+    uint64_t transfer = 0u;
+
+    VkResult vrGraphics = vk->vkGetSemaphoreCounterValue(vk->device(), m_semaphores.graphics, &graphics);
+    VkResult vrTransfer = vk->vkGetSemaphoreCounterValue(vk->device(), m_semaphores.transfer, &transfer);
+
+    // A device its driver lost runs nothing more
+    if (vrGraphics == VK_ERROR_DEVICE_LOST || vrTransfer == VK_ERROR_DEVICE_LOST)
+      return true;
+
+    return vrGraphics == VK_SUCCESS && vrTransfer == VK_SUCCESS
+        && graphics >= entry.timelines.graphics
+        && transfer >= entry.timelines.transfer;
+  }
+
+
+  void DxvkSubmissionQueue::retireFinished() {
+    while (!m_unfinished.empty() && isFinished(m_unfinished.front())) {
+      Rc<DxvkCommandList> cmdList = std::move(m_unfinished.front().submit.cmdList);
+      m_unfinished.pop();
+
+      cmdList->reset();
+      m_device->recycleCommandList(cmdList);
     }
   }
   

@@ -393,6 +393,16 @@ namespace dxvk {
     }
 
     /**
+     * \brief Notifies signals only
+     *
+     * For a command list the device may still be
+     * running: what it uses stays alive until reset.
+     */
+    void notifySignals() {
+      m_signalTracker.notify();
+    }
+
+    /**
      * \brief Waits for fence
      *
      * \param [in] fence Fence to wait on

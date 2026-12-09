@@ -153,7 +153,9 @@ namespace dxvk {
     template<typename Pred>
     void synchronizeUntil(const Pred& pred) {
       std::unique_lock<dxvk::mutex> lock(m_mutex);
-      m_finishCond.wait(lock, pred);
+      m_finishCond.wait(lock, [this, &pred] {
+        return pred() || m_lastError.load() == VK_ERROR_DEVICE_LOST;
+      });
     }
 
     /**
@@ -211,6 +213,10 @@ namespace dxvk {
     std::queue<DxvkSubmitEntry> m_submitQueue;
     std::queue<DxvkSubmitEntry> m_finishQueue;
 
+    // Command lists of a lost device that it may still be
+    // running; only the finish thread touches them
+    std::queue<DxvkSubmitEntry> m_unfinished;
+
     dxvk::thread                m_submitThread;
     dxvk::thread                m_finishThread;
 
@@ -223,6 +229,10 @@ namespace dxvk {
     void submitCmdLists();
 
     void finishCmdLists();
+
+    bool isFinished(const DxvkSubmitEntry& entry) const;
+
+    void retireFinished();
     
   };
   
