@@ -839,6 +839,40 @@ namespace dxvk {
     
     void ApplyPrimitiveTopology();
     
+    /**
+     * \brief Brackets an operation the predicate applies to
+     *
+     * Direct3D 11 predicates clears, copies, updates, mipmap generation
+     * and resolves, but not Map, Unmap, initial data or counter updates,
+     * which record the same copies. Draws and dispatches obey any set
+     * predicate without one.
+     */
+    class PredicatedOperation {
+
+    public:
+
+      PredicatedOperation(D3D11CommonContext* pContext)
+      : m_context(pContext->m_state.pr.predicateObject.ptr() ? pContext : nullptr) {
+        if (m_context)
+          m_context->EmitCs([] (DxvkContext* ctx) { ctx->beginPredicatedOperation(); });
+      }
+
+      ~PredicatedOperation() {
+        if (m_context)
+          m_context->EmitCs([] (DxvkContext* ctx) { ctx->endPredicatedOperation(); });
+      }
+
+      PredicatedOperation             (const PredicatedOperation&) = delete;
+      PredicatedOperation& operator = (const PredicatedOperation&) = delete;
+
+    private:
+
+      D3D11CommonContext* m_context;
+
+    };
+
+    void ApplyPredication();
+
     void ApplyBlendState();
     
     void ApplyBlendFactor();

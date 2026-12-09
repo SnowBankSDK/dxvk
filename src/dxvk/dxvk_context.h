@@ -116,7 +116,8 @@ namespace dxvk {
      *
      * The predicate is resolved on the GPU from the results of the
      * query, which must have ended. Draws and dispatches are skipped
-     * when the query result matches the given value.
+     * when the query result matches the given value, other commands
+     * only inside a predicated operation.
      * \param [in] query Occlusion or stream output query, or null
      * \param [in] value Query result that skips the work
      * \param [in] overflow Resolve a stream output overflow
@@ -125,6 +126,22 @@ namespace dxvk {
       const Rc<DxvkQuery>&      query,
             bool                value,
             bool                overflow);
+
+    /**
+     * \brief Begins an operation the predicate applies to
+     *
+     * Copies, clears, updates, resolves and mipmap generation obey the
+     * predicate only between this and \ref endPredicatedOperation. An
+     * API records the same commands for operations it does not predicate,
+     * such as reading back or uploading a mapped resource or writing a
+     * resource's initial data, and only the API knows which is which.
+     */
+    void beginPredicatedOperation();
+
+    /**
+     * \brief Ends an operation the predicate applies to
+     */
+    void endPredicatedOperation();
     
     /**
      * \brief Sets render targets
@@ -1351,6 +1368,7 @@ namespace dxvk {
     bool                    m_predicateEnabled = false;
     bool                    m_predicateInvert = false;
     bool                    m_predicateActive = false;
+    uint32_t                m_predicateOperations = 0u;
 
     DxvkContextFlags        m_flags;
     DxvkContextState        m_state;
@@ -1751,6 +1769,8 @@ namespace dxvk {
     void beginPredicate();
 
     void endPredicate();
+
+    bool isOperationPredicated() const;
 
     template<typename Save, typename Transfer, typename Restore>
     void stagePredicatedTransfer(

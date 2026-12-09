@@ -208,13 +208,28 @@ namespace dxvk {
   }
 
 
+  bool DxvkContext::isOperationPredicated() const {
+    return m_predicateEnabled && m_predicateOperations;
+  }
+
+
+  void DxvkContext::beginPredicatedOperation() {
+    m_predicateOperations += 1u;
+  }
+
+
+  void DxvkContext::endPredicatedOperation() {
+    m_predicateOperations -= 1u;
+  }
+
+
   template<typename Save, typename Transfer, typename Restore>
   void DxvkContext::stagePredicatedTransfer(
           VkDeviceSize          size,
     const Save&                 save,
     const Transfer&             transfer,
     const Restore&              restore) {
-    if (!m_predicateEnabled || !size) {
+    if (!isOperationPredicated() || !size) {
       transfer();
       return;
     }
@@ -547,7 +562,7 @@ namespace dxvk {
     DxvkResourceAccess access(*bufferView, offset, length,
       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
 
-    const bool predicated = m_predicateEnabled;
+    const bool predicated = isOperationPredicated();
 
     DxvkCmdBuffer cmdBuffer = predicated
       ? DxvkCmdBuffer::ExecBuffer
@@ -627,7 +642,7 @@ namespace dxvk {
 
     // Predicated clears cannot be deferred into load ops, which conditional
     // rendering does not affect, so they run as clears inside the render pass.
-    if (m_predicateEnabled && clearAspects && !attachment.shadow) {
+    if (isOperationPredicated() && clearAspects && !attachment.shadow) {
       this->clearImageViewFb(attachment.view, VkOffset3D { 0, 0, 0 },
         attachment.view->mipLevelExtent(0u), clearAspects, clearValue, true);
 
@@ -703,9 +718,9 @@ namespace dxvk {
     }
     
     if (viewUsage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))
-      this->clearImageViewFb(imageView, offset, extent, aspect, value, m_predicateEnabled);
+      this->clearImageViewFb(imageView, offset, extent, aspect, value, isOperationPredicated());
     else if (viewUsage & VK_IMAGE_USAGE_STORAGE_BIT)
-      this->clearImageViewCs(imageView, offset, extent, value, m_predicateEnabled);
+      this->clearImageViewCs(imageView, offset, extent, value, isOperationPredicated());
 
     if (imageView->isMultisampled()) {
       auto subresources = imageView->imageSubresources();
@@ -801,7 +816,7 @@ namespace dxvk {
     bool useHw = formatsAreBufferCopyCompatible(dstImage->info().format, srcFormat)
               && dstImage->info().sampleCount == VK_SAMPLE_COUNT_1_BIT;
 
-    if (useHw && !m_predicateEnabled) {
+    if (useHw && !isOperationPredicated()) {
       copyBufferToImageHw(dstImage, dstSubresource, dstOffset, dstExtent,
         srcBuffer, srcOffset, rowAlignment, sliceAlignment);
       return;
@@ -811,7 +826,7 @@ namespace dxvk {
     // skips. An image that cannot be drawn to takes the transfer.
     if (!copyBufferToImageFb(dstImage, dstSubresource, dstOffset, dstExtent,
           srcBuffer, srcOffset, rowAlignment, sliceAlignment,
-          srcFormat ? srcFormat : dstImage->info().format, m_predicateEnabled)
+          srcFormat ? srcFormat : dstImage->info().format, isOperationPredicated())
      && useHw) {
       predicateImageTransfer(dstImage, dstSubresource, dstOffset, dstExtent, [&] {
         copyBufferToImageHw(dstImage, dstSubresource, dstOffset, dstExtent,
@@ -829,7 +844,7 @@ namespace dxvk {
           VkImageSubresourceLayers srcSubresource,
           VkOffset3D            srcOffset,
           VkExtent3D            extent) {
-    if (m_predicateEnabled) {
+    if (isOperationPredicated()) {
       // Predicated copies go through draws, which conditional rendering skips.
       // Images that can be neither drawn to nor sampled take the transfer.
       if (!this->copyImageFb(dstImage, dstSubresource, dstOffset,
@@ -979,7 +994,7 @@ namespace dxvk {
       return true;
     };
 
-    if (!m_predicateEnabled) {
+    if (!isOperationPredicated()) {
       copy(false);
       return;
     }
@@ -2244,7 +2259,7 @@ namespace dxvk {
 
     // Check whether the given resolve modes are supported for render pass resolves.
     // Predicated resolves have to go through draws, which conditional rendering skips.
-    bool useFb = m_predicateEnabled;
+    bool useFb = isOperationPredicated();
 
     if (formatInfo->aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
       const auto& properties = m_device->properties().vk12;
@@ -2321,7 +2336,7 @@ namespace dxvk {
     } else if (unlikely(useFb)) {
       // Only used for weird resolve modes or partial resolves
       this->resolveImageFb(dstImage, srcImage,
-        region, format, mode, stencilMode, m_predicateEnabled);
+        region, format, mode, stencilMode, isOperationPredicated());
     } else {
       // Default path, use a resolve attachment
       this->resolveImageRp(dstImage, srcImage,

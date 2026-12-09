@@ -295,6 +295,7 @@ namespace dxvk {
     const D3D11_BOX*                        pSrcBox,
           UINT                              CopyFlags) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     if (!pDstResource || !pSrcResource)
       return;
@@ -367,6 +368,7 @@ namespace dxvk {
           ID3D11Resource*                   pDstResource,
           ID3D11Resource*                   pSrcResource) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     if (!pDstResource || !pSrcResource || (pDstResource == pSrcResource))
       return;
@@ -422,6 +424,7 @@ namespace dxvk {
           UINT                              DstAlignedByteOffset,
           ID3D11UnorderedAccessView*        pSrcView) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     auto buf = static_cast<D3D11Buffer*>(pDstBuffer);
     auto uav = static_cast<D3D11UnorderedAccessView*>(pSrcView);
@@ -458,6 +461,7 @@ namespace dxvk {
           ID3D11RenderTargetView*           pRenderTargetView,
     const FLOAT                             ColorRGBA[4]) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     auto rtv = static_cast<D3D11RenderTargetView*>(pRenderTargetView);
 
@@ -485,6 +489,7 @@ namespace dxvk {
           ID3D11UnorderedAccessView*        pUnorderedAccessView,
     const UINT                              Values[4]) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     if (!pUnorderedAccessView)
       return;
@@ -630,6 +635,7 @@ namespace dxvk {
           ID3D11UnorderedAccessView*        pUnorderedAccessView,
     const FLOAT                             Values[4]) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     auto uav = static_cast<D3D11UnorderedAccessView*>(pUnorderedAccessView);
 
@@ -686,6 +692,7 @@ namespace dxvk {
           FLOAT                             Depth,
           UINT8                             Stencil) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     auto dsv = static_cast<D3D11DepthStencilView*>(pDepthStencilView);
 
@@ -734,6 +741,7 @@ namespace dxvk {
     const D3D11_RECT*                       pRect,
           UINT                              NumRects) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     if (NumRects && !pRect)
       return;
@@ -831,6 +839,7 @@ namespace dxvk {
   template<typename ContextType>
   void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::GenerateMips(ID3D11ShaderResourceView* pShaderResourceView) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     auto view = static_cast<D3D11ShaderResourceView*>(pShaderResourceView);
 
@@ -859,6 +868,7 @@ namespace dxvk {
           UINT                              SrcSubresource,
           DXGI_FORMAT                       Format) {
     D3D10DeviceLock lock = LockContext();
+    PredicatedOperation predicated(this);
 
     bool isSameSubresource = pDstResource   == pSrcResource
                           && DstSubresource == SrcSubresource;
@@ -2696,25 +2706,10 @@ namespace dxvk {
           BOOL                              PredicateValue) {
     D3D10DeviceLock lock = LockContext();
 
-    auto predicate = D3D11Query::FromPredicate(pPredicate);
-    m_state.pr.predicateObject = predicate;
+    m_state.pr.predicateObject = D3D11Query::FromPredicate(pPredicate);
     m_state.pr.predicateValue  = PredicateValue;
 
-    Rc<DxvkQuery> source;
-    bool overflow = false;
-
-    if (predicate) {
-      source = predicate->GetPredicateSource();
-      overflow = predicate->IsOverflowPredicate();
-    }
-
-    EmitCs([
-      cSource   = std::move(source),
-      cValue    = bool(PredicateValue),
-      cOverflow = overflow
-    ] (DxvkContext* ctx) {
-      ctx->setPredicate(cSource, cValue, cOverflow);
-    });
+    ApplyPredication();
   }
 
 
@@ -3409,6 +3404,28 @@ namespace dxvk {
 
     EmitCs([iaState] (DxvkContext* ctx) {
       ctx->setInputAssemblyState(iaState);
+    });
+  }
+
+
+  template<typename ContextType>
+  void D3D11CommonContext<ContextType>::ApplyPredication() {
+    auto predicate = m_state.pr.predicateObject.ptr();
+
+    Rc<DxvkQuery> source;
+    bool overflow = false;
+
+    if (predicate) {
+      source = predicate->GetPredicateSource();
+      overflow = predicate->IsOverflowPredicate();
+    }
+
+    EmitCs([
+      cSource   = std::move(source),
+      cValue    = bool(m_state.pr.predicateValue),
+      cOverflow = overflow
+    ] (DxvkContext* ctx) {
+      ctx->setPredicate(cSource, cValue, cOverflow);
     });
   }
 
@@ -5067,6 +5084,10 @@ namespace dxvk {
       // Reset render targets
       ctx->bindRenderTargets(DxvkRenderTargets(), 0u);
 
+      // Neither the work that follows nor a command list
+      // run in between obeys the application's predicate
+      ctx->setPredicate(nullptr, false, false);
+
       // Reset vertex input state
       ctx->setInputLayout(0, nullptr, 0, nullptr);
 
@@ -5321,6 +5342,7 @@ namespace dxvk {
     ApplyRasterizerState();
     ApplyRasterizerSampleCount();
     ApplyViewportState();
+    ApplyPredication();
 
     BindIndexBuffer(
       m_state.ia.indexBuffer.buffer.ptr(),
@@ -6015,6 +6037,7 @@ namespace dxvk {
           UINT                              CopyFlags) {
     auto context = static_cast<ContextType*>(this);
     D3D10DeviceLock lock = context->LockContext();
+    PredicatedOperation predicated(this);
 
     if (!pDstResource)
       return;
