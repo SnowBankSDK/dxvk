@@ -231,16 +231,15 @@ namespace dxvk {
     constexpr VkDeviceSize EntrySize = 2u * sizeof(uint64_t);
 
     // One entry for the data already accumulated, one per query slot,
-    // and a dword for the result, all kept 16-byte aligned
+    // and a dword for the result, all kept 16-byte aligned. A query
+    // spanning more slots than the shared size holds gets a buffer
+    // of its own size, since dropping the predicate would draw.
     VkDeviceSize inputSize = (handles.size() + 1u) * EntrySize;
     VkDeviceSize allocSize = inputSize + EntrySize;
 
-    if (unlikely(allocSize > BufferSize))
-      return;
-
-    if (!m_predicateBuffer || m_predicateAlloc + allocSize > BufferSize) {
+    if (!m_predicateBuffer || m_predicateAlloc + allocSize > m_predicateBuffer->info().size) {
       DxvkBufferCreateInfo info = { };
-      info.size = BufferSize;
+      info.size = std::max(BufferSize, allocSize);
       info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT
                  | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                  | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
