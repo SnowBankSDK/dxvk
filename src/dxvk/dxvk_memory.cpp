@@ -779,7 +779,8 @@ namespace dxvk {
 
   DxvkMemoryAllocator::DxvkMemoryAllocator(DxvkDevice* device)
   : m_device(device), m_sharingModeInfo(m_device->getSharingMode()),
-    m_vramAccount(m_device->adapter()->info().deviceUuid) {
+    m_vramAccount(m_device->adapter()->info().deviceUuid),
+    m_hostMemoryOnly(m_device->isUnifiedMemoryArchitecture()) {
     VkPhysicalDeviceMemoryProperties memInfo = m_device->adapter()->memoryProperties();
 
     m_memTypeCount = memInfo.memoryTypeCount;
@@ -928,7 +929,7 @@ namespace dxvk {
       }
 
       if (size * minResourcesPerChunk > maxChunkSize) {
-        DxvkDeviceMemory memory = allocateDeviceMemory(type, requirements.size, nullptr);
+        DxvkDeviceMemory memory = allocateDeviceMemory(type, allocationInfo.properties, requirements.size, nullptr);
 
         if (!memory.memory)
           continue;
@@ -964,7 +965,7 @@ namespace dxvk {
 
     for (auto typeIndex : bit::BitMask(requirements.memoryTypeBits & getMemoryTypeMask(allocationInfo.properties))) {
       auto& type = m_memTypes[typeIndex];
-      memory = allocateDeviceMemory(type, requirements.size, next);
+      memory = allocateDeviceMemory(type, allocationInfo.properties, requirements.size, next);
 
       if (likely(memory.memory != VK_NULL_HANDLE)) {
         mapDeviceMemory(memory, allocationInfo.properties);
@@ -1382,6 +1383,7 @@ namespace dxvk {
 
   DxvkDeviceMemory DxvkMemoryAllocator::allocateDeviceMemory(
           DxvkMemoryType&       type,
+          VkMemoryPropertyFlags properties,
           VkDeviceSize          size,
     const void*                 next) {
     auto vk = m_device->vkd();
@@ -1399,8 +1401,10 @@ namespace dxvk {
     if (!next && type.heap->enforceBudget && (getMemoryStats(type.heap->index).memoryAllocated + size > type.heap->memoryBudget))
       return DxvkDeviceMemory();
 
-    const bool gated = isGated(type);
-    const bool hostGated = isHostGated(type);
+    // The memory is mapped right after this if the caller asked for host access.
+    const bool mapped = properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    const bool gated = isGated(type, mapped);
+    const bool hostGated = isHostGated(type, mapped);
 
     if (m_vramAccount.reliefWanted())
       freeAllEmptyChunksLocked();
@@ -1585,7 +1589,7 @@ namespace dxvk {
     DxvkDeviceMemory chunk = { };
 
     while (!chunk.memory && desiredSize >= std::max(requiredSize, DxvkMemoryPool::MinChunkSize)) {
-      chunk = allocateDeviceMemory(type, desiredSize, nullptr);
+      chunk = allocateDeviceMemory(type, properties, desiredSize, nullptr);
       desiredSize /= 2u;
     }
 
@@ -1707,10 +1711,10 @@ namespace dxvk {
     vk->vkDestroyBuffer(vk->device(), memory.buffer, nullptr);
     vk->vkFreeMemory(vk->device(), memory.memory, nullptr);
 
-    if (isGated(type))
+    if (isGated(type, memory.mapPtr != nullptr))
       m_vramAccount.give(memory.size);
 
-    if (isHostGated(type))
+    if (isHostGated(type, memory.mapPtr != nullptr))
       m_vramAccount.giveHost(memory.size);
 
     type.stats.memoryAllocated -= memory.size;
@@ -1744,10 +1748,10 @@ namespace dxvk {
           // We free the actual allocation later, just update stats here.
           allocation->m_type->stats.memoryAllocated -= allocation->m_size;
 
-          if (isGated(*allocation->m_type))
+          if (isGated(*allocation->m_type, allocation->m_mapPtr != nullptr))
             m_vramAccount.give(allocation->m_size);
 
-          if (isHostGated(*allocation->m_type))
+          if (isHostGated(*allocation->m_type, allocation->m_mapPtr != nullptr))
             m_vramAccount.giveHost(allocation->m_size);
         } else {
           DxvkMemoryPool& pool = allocation->m_mapPtr

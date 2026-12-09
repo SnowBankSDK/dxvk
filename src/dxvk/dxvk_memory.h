@@ -1427,6 +1427,10 @@ namespace dxvk {
     DxvkSharingModeInfo       m_sharingModeInfo;
     DxvkVramAccount           m_vramAccount;
 
+    // Every heap of a unified memory device (an integrated GPU, a CPU
+    // device) is the host's RAM, and every memory type says device-local.
+    bool                      m_hostMemoryOnly = false;
+
     dxvk::mutex               m_mutex;
 
     uint32_t m_memTypeCount = 0u;
@@ -1457,14 +1461,29 @@ namespace dxvk {
     alignas(CACHE_LINE_SIZE)
     DxvkRelocationList        m_relocations;
 
-    bool isGated(const DxvkMemoryType& type) const {
-      return m_vramAccount.active()
-          && (type.properties.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    /**
+     * \brief Whether the guest's video memory cap covers memory
+     *
+     * Memory counts as video memory when its heap is the device's own.
+     * On a unified memory device the embedder's video ledger is part of
+     * the host's RAM budget and covers the resources the guest leases,
+     * while the mapped memory a discrete GPU would keep in system memory
+     * (staging, uploads, read-backs) is charged to the host budget only,
+     * so a full video lease does not refuse a read's staging buffer.
+     * \param [in] type Memory type
+     * \param [in] mapped Whether the memory is mapped for the host
+     */
+    bool isVideoMemory(const DxvkMemoryType& type, bool mapped) const {
+      return !(m_hostMemoryOnly && mapped)
+          && (type.heap->properties.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT);
     }
 
-    bool isHostGated(const DxvkMemoryType& type) const {
-      return m_vramAccount.active()
-          && !(type.properties.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    bool isGated(const DxvkMemoryType& type, bool mapped) const {
+      return m_vramAccount.active() && isVideoMemory(type, mapped);
+    }
+
+    bool isHostGated(const DxvkMemoryType& type, bool mapped) const {
+      return m_vramAccount.active() && !isVideoMemory(type, mapped);
     }
 
     bool allowsFallback(const DxvkAllocationInfo& info) const {
@@ -1473,6 +1492,7 @@ namespace dxvk {
 
     DxvkDeviceMemory allocateDeviceMemory(
             DxvkMemoryType&       type,
+            VkMemoryPropertyFlags properties,
             VkDeviceSize          size,
       const void*                 next);
 
