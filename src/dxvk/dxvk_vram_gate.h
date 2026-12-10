@@ -7,13 +7,37 @@
 namespace dxvk {
 
   /**
-   * \brief Embedder's cap on device-local memory
+   * \brief What an allocation is for, as the embedder's gate is told
+   *
+   * Numbered as D3D12_MEMORY_POOL. Memory the host maps is
+   * system memory, all other memory is video memory.
+   */
+  enum class DxvkVramPool : uint32_t {
+    System = 1u,
+    Video  = 2u,
+  };
+
+  /**
+   * \brief Embedder's budget that an allocation is charged to
+   *
+   * The embedder's gate names the budget when memory is taken, and
+   * the same value is passed back when that memory is given back.
+   */
+  enum class DxvkVramBudget : uint32_t {
+    Video = 0u,
+    Host  = 1u,
+  };
+
+  /**
+   * \brief Embedder's video memory cap and host memory budget
    *
    * Mirrors the embedder's AvVramGate: a table of C callbacks that
-   * hands out one account per device. Every device-local allocation
-   * takes its size from the account before the Vulkan call and gives it
-   * back when the memory is freed, so the sum over all APIs on a GPU
-   * stays under the cap the embedder reports to its guest.
+   * hands out one account per device. Every allocation takes its size
+   * from the account before the Vulkan call and gives it back when the
+   * memory is freed. The embedder decides which budget an allocation
+   * is charged to in \c takeAs, from the memory type and what the
+   * memory is for, and the allocation is given back with \c giveTo
+   * to the budget \c takeAs named.
    */
   struct DxvkVramGate {
     uint32_t size;
@@ -27,6 +51,8 @@ namespace dxvk {
     int      (*takeHost)(void* account, uint64_t bytes);
     void     (*giveHost)(void* account, uint64_t bytes);
     int      (*reliefWanted)(void* account);
+    int      (*takeAs)(void* account, uint32_t memoryType, uint32_t pool, uint64_t bytes, uint32_t* budget);
+    void     (*giveTo)(void* account, uint32_t budget, uint64_t bytes);
   };
 
   inline const DxvkVramGate* g_vramGate = nullptr;
@@ -67,22 +93,41 @@ namespace dxvk {
       return m_account != nullptr;
     }
 
-    bool take(VkDeviceSize bytes) const {
-      return !m_account || m_gate->take(m_account, bytes);
+    /**
+     * \brief Takes memory from the budget the embedder names
+     *
+     * \param [in] typeIndex Memory type index
+     * \param [in] pool What the memory is for
+     * \param [in] bytes Number of bytes to take
+     * \param [out] budget Budget the bytes belong to. Written even
+     *    if the bytes are not taken. Must be passed to \c giveTo.
+     * \returns \c true if the bytes were taken
+     */
+    bool takeAs(
+            uint32_t              typeIndex,
+            DxvkVramPool          pool,
+            VkDeviceSize          bytes,
+            DxvkVramBudget&       budget) const {
+      budget = DxvkVramBudget::Video;
+
+      if (!m_account)
+        return true;
+
+      uint32_t answer = 0u;
+      bool taken = m_gate->takeAs(m_account, typeIndex, uint32_t(pool), bytes, &answer);
+      budget = DxvkVramBudget(answer);
+      return taken;
     }
 
-    void give(VkDeviceSize bytes) const {
+    /**
+     * \brief Gives memory back to the budget it was taken from
+     *
+     * \param [in] budget Budget that \c takeAs named for the memory
+     * \param [in] bytes Number of bytes to give back
+     */
+    void giveTo(DxvkVramBudget budget, VkDeviceSize bytes) const {
       if (m_account)
-        m_gate->give(m_account, bytes);
-    }
-
-    bool takeHost(VkDeviceSize bytes) const {
-      return !m_account || m_gate->takeHost(m_account, bytes);
-    }
-
-    void giveHost(VkDeviceSize bytes) const {
-      if (m_account)
-        m_gate->giveHost(m_account, bytes);
+        m_gate->giveTo(m_account, uint32_t(budget), bytes);
     }
 
     bool reliefWanted() const {

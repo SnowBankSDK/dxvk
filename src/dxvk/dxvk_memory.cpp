@@ -779,8 +779,7 @@ namespace dxvk {
 
   DxvkMemoryAllocator::DxvkMemoryAllocator(DxvkDevice* device)
   : m_device(device), m_sharingModeInfo(m_device->getSharingMode()),
-    m_vramAccount(m_device->adapter()->info().deviceUuid),
-    m_hostMemoryOnly(m_device->isUnifiedMemoryArchitecture()) {
+    m_vramAccount(m_device->adapter()->info().deviceUuid) {
     VkPhysicalDeviceMemoryProperties memInfo = m_device->adapter()->memoryProperties();
 
     m_memTypeCount = memInfo.memoryTypeCount;
@@ -1401,29 +1400,26 @@ namespace dxvk {
     if (!next && type.heap->enforceBudget && (getMemoryStats(type.heap->index).memoryAllocated + size > type.heap->memoryBudget))
       return DxvkDeviceMemory();
 
-    // The memory is mapped right after this if the caller asked for host access.
-    const bool mapped = properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-    const bool gated = isGated(type, mapped);
-    const bool hostGated = isHostGated(type, mapped);
-
     if (m_vramAccount.reliefWanted())
       freeAllEmptyChunksLocked();
 
-    if (hostGated && !m_vramAccount.takeHost(size)) {
+    // The memory is mapped right after this if the caller asked for host
+    // access, and memory the host maps is what system memory is for.
+    DxvkVramPool pool = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+      ? DxvkVramPool::System
+      : DxvkVramPool::Video;
+
+    DxvkVramBudget budget = DxvkVramBudget::Video;
+
+    if (!m_vramAccount.takeAs(type.index, pool, size, budget)) {
+      // Empty chunks still hold part of the budget; give them back and ask again.
       freeEmptyChunksInHeap(*type.heap, VkDeviceSize(-1), high_resolution_clock::time_point());
 
-      if (!m_vramAccount.takeHost(size)) {
-        Logger::warn(str::format("System memory allocation of ", size >> 10u, " KiB refused: over the VM's host memory budget"));
-        return DxvkDeviceMemory();
-      }
-    }
-
-    if (gated && !m_vramAccount.take(size)) {
-      // Empty chunks still hold part of the cap; give them back and ask again.
-      freeEmptyChunksInHeap(*type.heap, VkDeviceSize(-1), high_resolution_clock::time_point());
-
-      if (!m_vramAccount.take(size)) {
-        Logger::warn(str::format("Device-local allocation of ", size >> 10u, " KiB refused: over the guest's video memory cap"));
+      if (!m_vramAccount.takeAs(type.index, pool, size, budget)) {
+        if (budget == DxvkVramBudget::Host)
+          Logger::warn(str::format("System memory allocation of ", size >> 10u, " KiB refused: over the VM's host memory budget"));
+        else
+          Logger::warn(str::format("Device-local allocation of ", size >> 10u, " KiB refused: over the guest's video memory cap"));
 
         return DxvkDeviceMemory();
       }
@@ -1467,17 +1463,13 @@ namespace dxvk {
     // unused memory from the heap and try again.
     DxvkDeviceMemory result = { };
     result.size = size;
+    result.budget = budget;
 
     if (vk->vkAllocateMemory(vk->device(), &memoryInfo, nullptr, &result.memory)) {
       freeEmptyChunksInHeap(*type.heap, VkDeviceSize(-1), high_resolution_clock::time_point());
 
       if (vk->vkAllocateMemory(vk->device(), &memoryInfo, nullptr, &result.memory)) {
-        if (gated)
-          m_vramAccount.give(size);
-
-        if (hostGated)
-          m_vramAccount.giveHost(size);
-
+        m_vramAccount.giveTo(budget, size);
         return DxvkDeviceMemory();
       }
     }
@@ -1689,6 +1681,9 @@ namespace dxvk {
     if (memory.buffer)
       allocation->m_flags.set(DxvkAllocationFlag::OwnsBuffer);
 
+    if (memory.budget == DxvkVramBudget::Host)
+      allocation->m_flags.set(DxvkAllocationFlag::HostBudget);
+
     if (!(allocationInfo.properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && allocationInfo.resourceCookie)
       allocation->m_flags.set(DxvkAllocationFlag::CanMove);
 
@@ -1711,11 +1706,7 @@ namespace dxvk {
     vk->vkDestroyBuffer(vk->device(), memory.buffer, nullptr);
     vk->vkFreeMemory(vk->device(), memory.memory, nullptr);
 
-    if (isGated(type, memory.mapPtr != nullptr))
-      m_vramAccount.give(memory.size);
-
-    if (isHostGated(type, memory.mapPtr != nullptr))
-      m_vramAccount.giveHost(memory.size);
+    m_vramAccount.giveTo(memory.budget, memory.size);
 
     type.stats.memoryAllocated -= memory.size;
   }
@@ -1748,11 +1739,7 @@ namespace dxvk {
           // We free the actual allocation later, just update stats here.
           allocation->m_type->stats.memoryAllocated -= allocation->m_size;
 
-          if (isGated(*allocation->m_type, allocation->m_mapPtr != nullptr))
-            m_vramAccount.give(allocation->m_size);
-
-          if (isHostGated(*allocation->m_type, allocation->m_mapPtr != nullptr))
-            m_vramAccount.giveHost(allocation->m_size);
+          m_vramAccount.giveTo(allocation->budget(), allocation->m_size);
         } else {
           DxvkMemoryPool& pool = allocation->m_mapPtr
             ? allocation->m_type->mappedPool
