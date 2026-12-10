@@ -1531,6 +1531,7 @@ namespace dxvk {
             VkDeviceSize          maxSize) const;
 
     void mapDeviceMemory(
+            DxvkMemoryType&       type,
             DxvkDeviceMemory&     memory,
             VkMemoryPropertyFlags properties);
 

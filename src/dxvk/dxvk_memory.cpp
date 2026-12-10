@@ -933,7 +933,7 @@ namespace dxvk {
         if (!memory.memory)
           continue;
 
-        mapDeviceMemory(memory, allocationInfo.properties);
+        mapDeviceMemory(type, memory, allocationInfo.properties);
         return createAllocation(type, memory, allocationInfo);
       }
 
@@ -967,7 +967,7 @@ namespace dxvk {
       memory = allocateDeviceMemory(type, allocationInfo.properties, requirements.size, next);
 
       if (likely(memory.memory != VK_NULL_HANDLE)) {
-        mapDeviceMemory(memory, allocationInfo.properties);
+        mapDeviceMemory(type, memory, allocationInfo.properties);
         return createAllocation(type, memory, allocationInfo);
       }
     }
@@ -1588,7 +1588,7 @@ namespace dxvk {
     if (!chunk.memory)
       return false;
 
-    mapDeviceMemory(chunk, properties);
+    mapDeviceMemory(type, chunk, properties);
 
     // If we expect the application to require more memory in the
     // future, increase the chunk size for subsequent allocations.
@@ -1944,6 +1944,7 @@ namespace dxvk {
 
 
   void DxvkMemoryAllocator::mapDeviceMemory(
+          DxvkMemoryType&       type,
           DxvkDeviceMemory&     memory,
           VkMemoryPropertyFlags properties) {
     if (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
@@ -1956,8 +1957,14 @@ namespace dxvk {
         memory.memory, 0, memory.size, 0, &memory.mapPtr);
 
       if (vr != VK_SUCCESS) {
+        // The memory was allocated and charged to the embedder's
+        // budget, so free it and give the charge back first.
+        VkDeviceSize size = memory.size;
+        freeDeviceMemory(type, memory);
+        memory = DxvkDeviceMemory();
+
         throw DxvkError(str::format("Failed to map Vulkan memory: ", vr,
-          "\n  size: ", memory.size, " bytes"));
+          "\n  size: ", size, " bytes"));
       }
 
       if (m_device->config().zeroMappedMemory)
