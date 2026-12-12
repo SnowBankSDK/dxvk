@@ -252,7 +252,11 @@ namespace dxvk {
      * that the top-left rule still shares its samples out between them.
      * Its clip distances, and its depth where D3D clips depth, reach the
      * pixel shader as planes in window space; a triangle in fixed point
-     * hands them over as values at its vertices over w instead.
+     * hands them over as values at its vertices over w instead. Every
+     * vertex inside the guard band is snapped to the fixed point first, as
+     * D3D snaps what it rasterizes, and the plane the pixel shader's
+     * inputs, clip distances and depth are interpolated along runs through
+     * the snapped vertices.
      *
      * It dilates each triangle, so that every pixel with a sample of the
      * pattern in the triangle gets a fragment: it emits the triangle grown
@@ -260,7 +264,8 @@ namespace dxvk {
      * a margin to each side, whose outline has up to three corners of the
      * square at each vertex, as a strip of nine points. Each point is put on
      * the triangle's plane: with its screen-space barycentrics l, its
-     * position is the vertices weighted by l / w, normalized, and every
+     * position is the snapped vertices weighted by l / w, normalized, so
+     * that it lies on the subpixel grid, and every
      * input of the pixel shader is extrapolated to it as the pixel shader
      * interpolates that input, so that the rasterizer interpolates the
      * dilated triangle exactly as it would the triangle. A point past the
@@ -269,8 +274,8 @@ namespace dxvk {
      *
      * A clipped triangle is not handed to the rasterizer to clip: it emits
      * the viewport's rectangle instead, a pixel wider each way and cut by
-     * each of its edges pushed out by the dilation, each point put on the
-     * plane as a dilated triangle's.
+     * each of its edges pushed out by the dilation, each point rounded to
+     * the subpixel grid and put on the plane as a dilated triangle's.
      */
     class D3D11TirGeometryShaderConverter : public DxvkIrShaderConverter {
 
@@ -350,6 +355,10 @@ namespace dxvk {
 
           m_fixed[v].x = ir.ftoi(ir.select(D3D11TirIr::F(), m_inside[v], window.x, ir.f32(0.0f)));
           m_fixed[v].y = ir.ftoi(ir.select(D3D11TirIr::F(), m_inside[v], window.y, ir.f32(0.0f)));
+
+          auto snapped = normalized(ir, D3D11TirPoint { ir.itof(m_fixed[v].x), ir.itof(m_fixed[v].y) });
+          c.x = ir.select(D3D11TirIr::F(), m_inside[v], ir.fmul(snapped.x, c.w), c.x);
+          c.y = ir.select(D3D11TirIr::F(), m_inside[v], ir.fmul(snapped.y, c.w), c.y);
 
           valid = ir.band(valid, m_inside[v]);
 
@@ -703,18 +712,23 @@ namespace dxvk {
         m_rcpDet = ir.fdiv(ir.f32(1.0f), m_det);
       }
 
+      D3D11TirPoint normalized(D3D11TirIr& ir, const D3D11TirPoint& point) {
+        return D3D11TirPoint {
+          ir.fadd(ir.fmul(point.x, m_view.scaleX), m_view.offsetX),
+          ir.fadd(ir.fmul(point.y, m_view.scaleY), m_view.offsetY) };
+      }
+
       /** The scaled vertices' weights, times 1 / w, of the point
        *  of the plane that projects to a point in subpixels */
       std::array<ir::SsaDef, 3u> scaledWeightsAt(D3D11TirIr& ir, const D3D11TirPoint& point) {
-        auto x = ir.fadd(ir.fmul(point.x, m_view.scaleX), m_view.offsetX);
-        auto y = ir.fadd(ir.fmul(point.y, m_view.scaleY), m_view.offsetY);
+        auto ndc = normalized(ir, point);
 
         std::array<ir::SsaDef, 3u> weights = { };
 
         for (uint32_t i = 0u; i < 3u; i++) {
           weights[i] = ir.fmul(ir.fadd(ir.fadd(
-            ir.fmul(m_cofactor[i][0u], x),
-            ir.fmul(m_cofactor[i][1u], y)),
+            ir.fmul(m_cofactor[i][0u], ndc.x),
+            ir.fmul(m_cofactor[i][1u], ndc.y)),
             m_cofactor[i][2u]), m_rcpDet);
         }
 
@@ -947,6 +961,12 @@ namespace dxvk {
               output.extrapolation = extrapolationOf(*f.varying, e, c);
 
               for (uint32_t v = 0u; v < 3u; v++) {
+                if (f.varying->isBuiltIn) {
+                  std::array<ir::SsaDef, 4u> position = { m_clip[v].x, m_clip[v].y, m_clip[v].z, m_clip[v].w };
+                  output.values[v] = position[c];
+                  continue;
+                }
+
                 small_vector<uint32_t, 4u> src;
                 src.push_back(v);
 
@@ -1200,7 +1220,8 @@ namespace dxvk {
        *
        * The viewport's rectangle and a pixel around it, cut by each edge
        * pushed out by the margin, as a strip of up to seven points. Each
-       * point is put on the triangle's plane through the weights its
+       * point is rounded to the subpixel grid, so that the rasterizer moves
+       * none, and put on the triangle's plane through the weights its
        * normalized device coordinates give the vertices, which holds for
        * vertices behind the eye too; a point past the plane's horizon takes
        * the inputs of the start of the first edge in the guard band.
@@ -1267,6 +1288,8 @@ namespace dxvk {
 
           for (uint32_t i = 1u; i < polygon.points.size(); i++)
             point = choose(ir, ir.ieq(index, ir.u32(i)), polygon.points[i], point);
+
+          point = D3D11TirPoint { ir.fround(point.x), ir.fround(point.y) };
 
           auto scaled = scaledWeightsAt(ir, point);
 
@@ -1794,10 +1817,9 @@ namespace dxvk {
                && features.core.features.shaderInt64;
 
     // Triangles are dilated by half a pixel and a margin of twice the
-    // rasterizer's subpixel grid, plus half a subpixel to keep the outline
-    // off pixel centers.
+    // rasterizer's subpixel grid, a whole number of subpixels.
     uint32_t grid = uint32_t(SubpixelScale) >> std::min(limits.subPixelPrecisionBits, SubpixelBits);
-    m_dilation = SubpixelScale / 2.0f + float(std::max(DilationMargin, 2u * grid)) + 0.5f;
+    m_dilation = SubpixelScale / 2.0f + float(std::max(DilationMargin, 2u * grid));
 
     m_maxLocations = std::min(limits.maxFragmentInputComponents,
                               limits.maxGeometryOutputComponents) / 4u;
