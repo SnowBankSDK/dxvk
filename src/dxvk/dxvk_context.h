@@ -2005,6 +2005,8 @@ namespace dxvk {
 
     void endCurrentCommands();
 
+    void flushUnboundClears();
+
     void splitCommands();
 
     void discardRenderTarget(

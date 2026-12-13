@@ -9957,8 +9957,29 @@ namespace dxvk {
   }
 
 
+  void DxvkContext::flushUnboundClears() {
+    // A clear deferred past the end of a command list keeps its image and
+    // the image's memory alive, also after the application released both.
+    // Only a clear of a bound render target can still be merged into the
+    // render pass that resumes, so every other one runs now.
+    size_t index = 0u;
+
+    while (index < m_deferredClears.size()) {
+      Rc<DxvkImageView> view = m_deferredClears[index].imageView;
+      bool bound = false;
+
+      for (uint32_t i = 0u; i < m_state.om.framebufferInfo.numAttachments() && !bound; i++)
+        bound = m_state.om.framebufferInfo.getAttachment(i).view->image() == view->image();
+
+      if (bound || !flushDeferredClear(*view->image(), view->imageSubresources()))
+        index += 1u;
+    }
+  }
+
+
   void DxvkContext::endCurrentCommands() {
     endCurrentPass(true);
+    flushUnboundClears();
 
     prepareSharedImages();
 
