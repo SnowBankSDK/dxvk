@@ -133,14 +133,25 @@ namespace dxvk {
   void DxvkSubmissionQueue::submitCmdLists() {
     env::setThreadName("dxvk-submit");
 
+    static constexpr auto IdleTaskInterval = std::chrono::milliseconds(500u);
+
     while (!m_stopped.load()) {
       DxvkSubmitEntry entry;
 
       { std::unique_lock<dxvk::mutex> lock(m_mutex);
 
-        m_appendCond.wait(lock, [this] {
+        // The allocator frees its unused chunks, and answers a request
+        // for relief from the VM's memory gate, in its timed tasks. They
+        // ran only after a submission, so a device that many guest
+        // sessions share kept every chunk its last session left behind,
+        // gigabytes of them, for as long as no session submitted again.
+        while (!m_appendCond.wait_for(lock, IdleTaskInterval, [this] {
           return m_stopped.load() || !m_submitQueue.empty();
-        });
+        })) {
+          lock.unlock();
+          m_device->m_objects.memoryManager().performTimedTasks();
+          lock.lock();
+        }
 
         if (m_stopped.load())
           return;
