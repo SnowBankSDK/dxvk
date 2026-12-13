@@ -78,6 +78,8 @@ namespace dxvk {
             VkDeviceSize            Length,
             void*                   pMapPtr);
 
+    HRESULT STDMETHODCALLTYPE ReclaimReleasedMemory();
+
   private:
     
     ContextType* m_ctx;

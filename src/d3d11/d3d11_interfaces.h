@@ -171,6 +171,7 @@ ID3D11VkExtContext1 : public ID3D11VkExtContext {
  * Lets an embedder point a buffer at memory it imported itself, recorded in
  * order with the context's other commands, as a discard would rename it:
  * commands recorded before read the old storage, those after the new.
+ * Also lets it take back the memory of what it released.
  */
 MIDL_INTERFACE("4f0b8a51-7d1e-4c8a-9b0e-6a2c3f5d8e17")
 ID3D11VkExtContext2 : public ID3D11VkExtContext1 {
@@ -181,6 +182,15 @@ ID3D11VkExtContext2 : public ID3D11VkExtContext1 {
           VkDeviceSize            Offset,
           VkDeviceSize            Length,
           void*                   pMapPtr) = 0;
+
+  /**
+   * \brief Takes back the memory of everything already released
+   *
+   * A released resource keeps its memory until the commands that used it
+   * have run and their command list is reset. Runs what is recorded and
+   * waits for that, so an allocation refused for memory can be asked again.
+   */
+  virtual HRESULT STDMETHODCALLTYPE ReclaimReleasedMemory() = 0;
 };
 
 

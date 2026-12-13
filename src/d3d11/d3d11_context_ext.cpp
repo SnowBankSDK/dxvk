@@ -262,6 +262,23 @@ namespace dxvk {
   }
 
 
+  template<typename ContextType>
+  HRESULT STDMETHODCALLTYPE D3D11DeviceContextExt<ContextType>::ReclaimReleasedMemory() {
+    D3D11Device* parent = static_cast<D3D11Device*>(m_ctx->GetParentInterface());
+    D3D11ImmediateContext* immediate = parent->GetContext();
+
+    {
+      D3D10DeviceLock lock = immediate->LockContext();
+      immediate->ExecuteFlush(GpuFlushType::ExplicitFlush, nullptr, true);
+    }
+
+    // The submission queue is idle only once every finished command
+    // list has been reset, which is what drops the released resources.
+    parent->GetDXVKDevice()->waitForIdle();
+    return S_OK;
+  }
+
+
   template class D3D11DeviceContextExt<D3D11DeferredContext>;
   template class D3D11DeviceContextExt<D3D11ImmediateContext>;
 
