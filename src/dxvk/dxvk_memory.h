@@ -1383,6 +1383,15 @@ namespace dxvk {
             DxvkPagedResource*          resource);
 
     /**
+     * \brief Acquires a registered resource by its cookie
+     *
+     * \param [in] cookie Cookie of the resource
+     * \returns The resource, or \c nullptr if it was destroyed
+     */
+    Rc<DxvkPagedResource> acquireResource(
+            uint64_t                    cookie);
+
+    /**
      * \brief Requests to make a resource resident
      *
      * Attempts to move an evicted resource back to VRAM.

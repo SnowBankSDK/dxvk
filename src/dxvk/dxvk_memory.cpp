@@ -2441,6 +2441,18 @@ namespace dxvk {
   }
 
 
+  Rc<DxvkPagedResource> DxvkMemoryAllocator::acquireResource(
+          uint64_t                    cookie) {
+    std::lock_guard lock(m_resourceMutex);
+    auto entry = m_resourceMap.find(cookie);
+
+    if (entry == m_resourceMap.end())
+      return nullptr;
+
+    return entry->second->tryAcquire();
+  }
+
+
   void DxvkMemoryAllocator::requestMakeResident(
           DxvkPagedResource*          resource) {
     std::lock_guard lock(m_resourceMutex);

@@ -1854,7 +1854,7 @@ namespace dxvk {
         m_cmd->track(image, DxvkAccess::Read);
       } else {
         // Track non-default layout as necessary
-        m_nonDefaultLayoutImages.emplace_back(image);
+        m_nonDefaultLayoutImages.emplace_back(image->cookie());
       }
     }
 
@@ -9977,14 +9977,11 @@ namespace dxvk {
   }
 
 
-  void DxvkContext::restoreReleasedImages() {
-    // An image stays in the list of images in a non-default layout until
-    // something draws or dispatches, and the list holds a reference on it.
-    // After a copy with no draw behind it that reference was the only one
-    // left of an image the application had released, and it kept the
-    // image's memory for as long as the context recorded no draw.
+  void DxvkContext::forgetReleasedImages() {
+    // With no draw or dispatch to restore layouts, the list would
+    // otherwise grow by every image that was copied and released.
     restoreImageLayouts([] (DxvkImage& image) {
-      return image.hasSingleReference();
+      return false;
     }, false);
   }
 
@@ -9994,7 +9991,7 @@ namespace dxvk {
     flushUnboundClears();
 
     prepareSharedImages();
-    restoreReleasedImages();
+    forgetReleasedImages();
 
     m_sdmaAcquires.finalize(m_cmd);
     m_sdmaBarriers.finalize(m_cmd);
@@ -10157,11 +10154,11 @@ namespace dxvk {
   void DxvkContext::trackNonDefaultImageLayout(
             DxvkImage&                image) {
     for (const auto& e : m_nonDefaultLayoutImages) {
-      if (e == &image)
+      if (e == image.cookie())
         return;
     }
 
-    m_nonDefaultLayoutImages.emplace_back(&image);
+    m_nonDefaultLayoutImages.emplace_back(image.cookie());
   }
 
 
@@ -10264,18 +10261,21 @@ namespace dxvk {
     size_t dst = 0u;
 
     while (src < m_nonDefaultLayoutImages.size()) {
-      bool fullyRestored = false;
+      // An image only this lookup still refers to was released by
+      // everything that could use it again, and needs no layout.
+      Rc<DxvkPagedResource> resource = m_common->memoryManager().acquireResource(m_nonDefaultLayoutImages[src]);
+      bool fullyRestored = resource == nullptr || resource->hasSingleReference();
 
-      if (pred(*m_nonDefaultLayoutImages[src])) {
-        fullyRestored = restoreImageLayout(*m_nonDefaultLayoutImages[src],
-          m_nonDefaultLayoutImages[src]->getAvailableSubresources(),
-          keepAttachments);
+      if (!fullyRestored) {
+        auto& image = static_cast<DxvkImage&>(*resource);
+
+        if (pred(image))
+          fullyRestored = restoreImageLayout(image, image.getAvailableSubresources(), keepAttachments);
       }
 
       if (!fullyRestored) {
         if (dst < src)
-          m_nonDefaultLayoutImages[dst] = std::move(m_nonDefaultLayoutImages[src]);
-
+          m_nonDefaultLayoutImages[dst] = m_nonDefaultLayoutImages[src];
         dst += 1u;
       }
 

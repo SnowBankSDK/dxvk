@@ -1413,7 +1413,9 @@ namespace dxvk {
 
     std::vector<util::DxvkDebugLabel> m_debugLabelStack;
 
-    std::vector<Rc<DxvkImage>> m_nonDefaultLayoutImages;
+    // Cookies, not references: an image the application released
+    // must not keep its memory for being in a non-default layout.
+    std::vector<uint64_t> m_nonDefaultLayoutImages;
 
     DxvkDescriptorCopyWorker m_descriptorWorker;
 
@@ -2007,7 +2009,7 @@ namespace dxvk {
 
     void flushUnboundClears();
 
-    void restoreReleasedImages();
+    void forgetReleasedImages();
 
     void splitCommands();
 
