@@ -1418,8 +1418,11 @@ namespace dxvk {
       if (!m_vramAccount.takeAs(type.index, pool, size, budget)) {
         if (budget == DxvkVramBudget::Host)
           Logger::warn(str::format("System memory allocation of ", size >> 10u, " KiB refused: over the VM's host memory budget"));
-        else
+        else if (budget == DxvkVramBudget::Video)
           Logger::warn(str::format("Device-local allocation of ", size >> 10u, " KiB refused: over the guest's video memory cap"));
+        else
+          Logger::warn(str::format("Allocation of ", size >> 10u, " KiB from memory type ", type.index,
+            " refused: the embedder's memory gate names no budget for it"));
 
         return DxvkDeviceMemory();
       }

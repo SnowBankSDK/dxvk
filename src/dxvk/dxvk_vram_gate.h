@@ -22,10 +22,12 @@ namespace dxvk {
    *
    * The embedder's gate names the budget when memory is taken, and
    * the same value is passed back when that memory is given back.
+   * \c None is a take the gate refused because it names no budget.
    */
   enum class DxvkVramBudget : uint32_t {
     Video = 0u,
     Host  = 1u,
+    None  = 2u,
   };
 
   /**
@@ -65,8 +67,17 @@ namespace dxvk {
 
     explicit DxvkVramAccount(const uint8_t* gpuUuid)
     : m_gate(g_vramGate) {
-      if (m_gate && m_gate->size >= sizeof(DxvkVramGate))
-        m_account = m_gate->open(m_gate->self, gpuUuid);
+      if (!m_gate)
+        return;
+
+      if (m_gate->size < sizeof(DxvkVramGate)) {
+        Logger::err(str::format("The embedder's memory gate table is ", m_gate->size,
+          " bytes, this DXVK needs ", sizeof(DxvkVramGate),
+          ": no memory is charged to the guest's video memory cap or the VM's host memory budget"));
+        return;
+      }
+
+      m_account = m_gate->open(m_gate->self, gpuUuid);
     }
 
     DxvkVramAccount(const DxvkVramAccount&) = delete;
@@ -115,7 +126,7 @@ namespace dxvk {
 
       uint32_t answer = 0u;
       bool taken = m_gate->takeAs(m_account, typeIndex, uint32_t(pool), bytes, &answer);
-      budget = DxvkVramBudget(answer);
+      budget = answer <= uint32_t(DxvkVramBudget::Host) ? DxvkVramBudget(answer) : DxvkVramBudget::None;
       return taken;
     }
 
