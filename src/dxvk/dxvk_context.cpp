@@ -9977,11 +9977,24 @@ namespace dxvk {
   }
 
 
+  void DxvkContext::restoreReleasedImages() {
+    // An image stays in the list of images in a non-default layout until
+    // something draws or dispatches, and the list holds a reference on it.
+    // After a copy with no draw behind it that reference was the only one
+    // left of an image the application had released, and it kept the
+    // image's memory for as long as the context recorded no draw.
+    restoreImageLayouts([] (DxvkImage& image) {
+      return image.hasSingleReference();
+    }, false);
+  }
+
+
   void DxvkContext::endCurrentCommands() {
     endCurrentPass(true);
     flushUnboundClears();
 
     prepareSharedImages();
+    restoreReleasedImages();
 
     m_sdmaAcquires.finalize(m_cmd);
     m_sdmaBarriers.finalize(m_cmd);

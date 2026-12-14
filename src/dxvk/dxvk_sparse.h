@@ -525,6 +525,17 @@ namespace dxvk {
     }
 
     /**
+     * \brief Checks whether a single reference is held
+     *
+     * Command lists track a resource as read or written
+     * and are not counted.
+     * \returns \c true if exactly one reference exists
+     */
+    force_inline bool hasSingleReference() const {
+      return (m_useCount.load() & (getIncrement(DxvkAccess::Read) - 1u)) == 1u;
+    }
+
+    /**
      * \brief Tries to acquire reference
      *
      * If the reference count is zero at the time this is called,

@@ -2007,6 +2007,8 @@ namespace dxvk {
 
     void flushUnboundClears();
 
+    void restoreReleasedImages();
+
     void splitCommands();
 
     void discardRenderTarget(
