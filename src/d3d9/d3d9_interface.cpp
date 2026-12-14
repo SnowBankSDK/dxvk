@@ -459,7 +459,9 @@ namespace dxvk {
     try {
       auto dxvkDevice = dxvkAdapter->createDevice();
 
-      auto* device = new D3D9DeviceEx(
+      // Held from here on: a device whose first reset fails or throws is
+      // destroyed, with its DXVK device, its threads and its memory account.
+      Com<D3D9DeviceEx> device = new D3D9DeviceEx(
         this,
         adapter,
         DeviceType,
@@ -475,7 +477,7 @@ namespace dxvk {
       if (unlikely(FAILED(hr)))
         return hr;
 
-      *ppReturnedDeviceInterface = ref(device);
+      *ppReturnedDeviceInterface = device.ref();
     }
     catch (const DxvkError& e) {
       Logger::err(e.message());
